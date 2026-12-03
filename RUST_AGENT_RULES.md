@@ -1,19 +1,23 @@
 # Rust agent rules for this machine
 
 Canonical text, the only copy. `~/.claude/CLAUDE.md` imports this file and `~/.codex/AGENTS.md` points at it. Other local-host rules: [HOST.md](HOST.md). Rationale and measurements:
-[RUST_WORKTREES.md](RUST_WORKTREES.md). Updated 2026-09-28.
+[RUST_WORKTREES.md](RUST_WORKTREES.md). Updated 2026-12-03.
 
 ## Machine state
 
 - **kache is the global `rustc-wrapper`** in `~/.cargo/config.toml` (Homebrew `kache`, 0.22.0 at
-  the switch). It replaced sccache on 2026-09-17 by owner decision, with copy-on-write restores
+  the switch, 2.4.0 on 2026-12-03). It replaced sccache on 2026-09-17 by owner decision, with copy-on-write restores
   as the reason: outputs live once in a content-addressed store and are cloned into each
   worktree's own `target/`.
-- Store `~/Library/Caches/kache`, config `~/.config/kache/config.toml`: local-only, **40 GiB**
-  cap, `cache_executables = false`, adaptive incremental on. Daemon runs on demand; the launchd
+- Store `~/Library/Caches/kache`, config `~/.config/kache/config.toml`: local-only, **200 GiB**
+  cap (owner, 2026-12-03, on the 2 TB Mac; 40 GiB before), `cache_executables = false`, adaptive
+  incremental on. Daemon runs on demand; the launchd
   service is deliberately **not** installed.
 - Every worktree keeps its own default `target/`. No global `CARGO_TARGET_DIR`, `build.target-dir`
   or `build.build-dir`, ever.
+- `kache clean --dry-run` lists every target a build has used, with its freeable (unshared) bytes
+  and idle time; `--stale <duration>` selects by idle time, 14 days by default. kache also prunes
+  build units unused for 30 days. Removing a target still follows rules 9 and 10.
 - sccache is retired as the wrapper. Its binary may remain; its server should not be running.
 
 ## Rules
