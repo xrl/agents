@@ -92,13 +92,14 @@ request-specific mutable state into a global singleton.
 ### 39. New public surface needs a real consumer now.
 
 A new production public item, production dependency, config field, or error
-variant needs a non-test consumer in the same change. Development dependencies
-need an actual test, benchmark, or tooling consumer in that change; they need no
-artificial production use. Otherwise keep it private or delete it: parsed but
-unread configuration and unreachable variants are not useful scaffolding.
-For a library whose consumers ship separately, an explicit supported external
-use case and contract tests are the named exception; speculative extensibility
-is not.
+variant needs a non-test consumer in the same change: code that reads it, not a
+deployment that sets it, so a documented knob nothing sets yet stays.
+Development dependencies need an actual test, benchmark, or tooling consumer in
+that change; they need no artificial production use. Otherwise keep it private
+or delete it: parsed but unread configuration and unreachable variants are not
+useful scaffolding. For a library whose consumers ship separately, an explicit
+supported external use case and contract tests are the named exception;
+speculative extensibility is not.
 
 ### 40. Keep one definition per fact; test unavoidable mirrors.
 
