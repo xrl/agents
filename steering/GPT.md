@@ -78,5 +78,9 @@ A fix round is a brief that continues your thread on an open PR.
 
 ## For reviewers and judges
 
-- Use the review checklist in the repository's AGENTS.md, or the one it or the brief points to.
+- Before calling a semantic claim hard, check it against the dependency's source at the locked version and cite the line.
+- A file that necessarily changes with an allowed change is in scope: lockfile entries for an allowed dependency, regenerated artifacts.
+- For each new test, name the change that would make it fail. A test that cannot fail is a finding, even when the brief named it.
+- Check each new test against the test rules in the brief and in the repository's AGENTS.md, one required assertion at a time.
+- Report a real defect even when it sits in code the change inherited.
 - Judging two builds: decide on what you can check (does each test fail without the fix, changelog heading, diff size, report claims against the diff) before taste. One judge per model family; when they split, the checkable criteria decide.
