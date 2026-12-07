@@ -78,5 +78,5 @@ A fix round is a brief that continues your thread on an open PR.
 
 ## For reviewers and judges
 
-- Review against the repository's AGENTS.md review checklist, or [dekopon's](https://github.com/dekopon-agents/dekopon/blob/main/AGENTS.md#review-checklist) where it has none.
+- Use the review checklist in the repository's AGENTS.md, or the one it or the brief points to.
 - Judging two builds: decide on what you can check (does each test fail without the fix, changelog heading, diff size, report claims against the diff) before taste. One judge per model family; when they split, the checkable criteria decide.
