@@ -165,6 +165,26 @@ the thing being recorded never chooses it.
   types; a span that started over five hours before it was sent was rejected
   with only a log line.
 
+### 61. Parse strictly at every boundary we own; refuse what the type does not name.
+
+Where one owner ships both sides (a server and its generated client, a writer
+and the store it reads back, a config file and its loader), every parse refuses
+an unknown key and names it. Unflatten wire types: nest an object per concern
+instead of merging them, because a flattened type cannot refuse a key. A field
+whose absence changes what happens (a review stage, a grant, a packet's
+contents) has no default: make it required, and spell none as `null` or `[]`.
+A default that stays carries one line saying why its absence is neutral. Both
+sides refuse, because both ship together and a fix rolls out in one release; a
+tolerant reader only turns a typo into a silent behaviour change. Wire formats
+a third party owns are the exception: there, skip what is unknown and refuse
+only what is malformed.
+
+- **Receipt, a work-queue service, 2026-12-07:** a misspelt key in a lane
+  table was ignored and the lane's review list defaulted to empty, so that
+  lane's work would have shipped unreviewed. Fixed by refusing unknown keys in
+  every request body, query, token and stored record, nesting each lane's
+  parts, and making the review list required.
+
 ### Rust-specific applications
 
 - Never hold tracing `Entered`/`EnteredSpan` guards across `.await`; use
@@ -176,6 +196,10 @@ the thing being recorded never chooses it.
 - Preserve project lints; prefer site-scoped `#[expect(..., reason = "...")]` over `#[allow]` for permitted exceptions.
 - Deny `unfulfilled_lint_expectations`; remove stale exceptions.
 - No lint exceptions to the production `.unwrap()`/`.expect()` ban.
+- `#[serde(deny_unknown_fields)]` (poem-openapi: `#[oai(deny_unknown_fields)]`) on every type
+  parsed at a boundary we own; no `flatten` in wire types; no `#[serde(default)]` or
+  `#[oai(default)]` on a field that carries authority. A missing `Option` reads as `None`:
+  make one that carries authority required (`null` for none).
 
 Source: the snapshot above, **Change guidelines** and **Review checklist**;
 subsequent owner clarifications refine these rules.
