@@ -51,8 +51,9 @@ Canonical text, the only copy. `~/.claude/CLAUDE.md` imports this file and `~/.c
    the store and any target with a live build are never the lever.
 10. Under disk pressure: check live `cargo`/`rustc` processes and registered worktrees first;
     remove inactive per-worktree `target/` directories before touching the store; never stop or
-    purge the store while builds are active. Follow the `free-up-worktree-space` skill rather than
-    guessing. Obtain an ownership handoff or quiescence agreement before removal, preventing
+    purge the store while builds are active. Follow the `free-up-worktree-space` skill
+    (`~/.agents/skills/free-up-worktree-space/`) rather than guessing. Obtain an ownership
+    handoff or quiescence agreement before removal, preventing
     new builds until cleanup completes. Report compiler-store size and worktree-target size
     separately. Report these numbers to the coordinator's journal or the owner, never in a PR body.
     Use controlled `df` deltas for reclamation; APFS private size measures only
