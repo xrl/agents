@@ -16,9 +16,7 @@ another reconcile → until done → run the tests → back to the reconciler lo
 all the changes → PR.*
 
 This skill is that loop plus what its first run taught (dekopon PR #197 review fixes,
-2026-09-09/10: two Workflow runs of 12 and 19 agents, then a 7-minute full lane set and the push;
-retrospective reports in that session's scratchpad, `retro-execution.md`, `retro-guardrails.md`,
-`retro-x-feature.md`). Read §0 before choosing this shape.
+2026-09-09/10). Read §0 before choosing this shape.
 
 ## 0. When the swarm pays, measured
 
@@ -84,7 +82,7 @@ The template injects the rules; the load-bearing parts:
 - Return the typed object: `files_touched`, `items[{id, done, summary, acceptance_evidence,
   blocked_on_path?}]`, `changelog_bullets`. The script checks ownership and item coverage
   BEFORE any gate runs; those bounce as bookkeeping rounds that do not count against the
-  repair cap. (A `ran_cargo` attestation fired zero times in 31 transcripts and is gone.)
+  repair cap.
 
 Model: opus for editors, fix agents, and verifiers (at most two, §4); sonnet for the shared-file
 writer and the in-script gate. Fresh fix agents per round, handed the brief + previous return +
@@ -175,7 +173,7 @@ Never restart completed implementation to recover conversation context.
 ## 7. Launch recipe
 
 ```
-Workflow({ scriptPath: '/Users/xavier/.claude/skills/rust-feature-swarm/swarm-template.js', args: {
+Workflow({ scriptPath: '<absolute path to this skill>/swarm-template.js', args: {
   worktree, scratch, review, mode: 'implement', loop: false,      // fan out, then you run the gate
   lanes: [{ key:'A', name, items:['S1','S3'], author:['crates/x/'], blast:['crates/y/','tests/'],
             forbid:[], allowed:'rustfmt --edition 2024 --check <own .rs>', brief }],
