@@ -1,7 +1,7 @@
 # Rust agent rules for this machine
 
 Canonical text, the only copy. `~/.claude/CLAUDE.md` imports this file and `~/.codex/AGENTS.md` points at it. Other local-host rules: [HOST.md](HOST.md). Rationale and measurements:
-[RUST_WORKTREES.md](RUST_WORKTREES.md). Updated 2026-12-03.
+[RUST_WORKTREES.md](RUST_WORKTREES.md). Updated 2026-12-23.
 
 ## Machine state
 
@@ -13,6 +13,15 @@ Canonical text, the only copy. `~/.claude/CLAUDE.md` imports this file and `~/.c
   cap (owner, 2026-12-03, on the 2 TB Mac; 40 GiB before), `cache_executables = false`, adaptive
   incremental on. Daemon runs on demand; the launchd
   service is deliberately **not** installed.
+- `path_only_env_vars = ["cedar_policy_core:OUT_DIR"]` lets every checkout share one build of Cedar
+  (owner, 2026-12-23): 9 s once, then about 1 s from the store. Before, each checkout compiled its own.
+  It skips kache's source check for that one crate, so **whoever upgrades `cedar-policy` re-checks it**:
+  `OUT_DIR` may appear in `cedar-policy-core`'s source only through `lalrpop_mod!` or `include!`. Read
+  for 4.12.0 to 4.16.0. If it appears anywhere else, stop and tell the owner. If a second checkout
+  compiles Cedar again, ask `kache why-miss cedar_policy_core`.
+- kache's daemon keeps the priority of whatever started it. After a restart, `ps -o nice= -p $(pgrep -x
+  kache-engine)` must print 0; at 15, hits took ten times as long. Restart it with nothing compiling:
+  the old one can take a minute to leave.
 - Every worktree keeps its own default `target/`. No global `CARGO_TARGET_DIR`, `build.target-dir`
   or `build.build-dir`, ever.
 - `kache clean --dry-run` lists every target a build has used, with its freeable (unshared) bytes
