@@ -162,7 +162,7 @@ class CliTests(unittest.TestCase):
                 cli.auth.load_auth(path, refresh=lambda target: "codex ran past 60 seconds")
 
     def test_refresh_needs_a_file_named_auth_json(self):
-        with mock.patch.object(cli.auth.subprocess, "run") as run:
+        with mock.patch.object(cli.auth.subprocess, "Popen") as run:
             self.assertIn("auth.json", cli.auth.refresh_with_codex("/tmp/other.json"))
             run.assert_not_called()
 
@@ -183,18 +183,39 @@ class CliTests(unittest.TestCase):
             with self.assertRaisesRegex(transport.CloudError, "disagree"):
                 cli.auth.load_auth(path, refresh=self.fail)
 
+    FAKE_CODEX = """#!/usr/bin/env python3
+import json, os, sys
+methods = []
+for line in sys.stdin:
+    request = json.loads(line)
+    methods.append(request["method"])
+    if request.get("id") == {last}:
+        json.dump([sys.argv[1:], methods, os.getcwd(), dict(os.environ)], open("seen.json", "w"))
+        print(json.dumps({{"id": {last}, "result": {{}}}}), flush=True)
+        break
+"""
+
+    def refresh_with_fake_codex(self, temp, last):
+        fake = pathlib.Path(temp, "codex")
+        fake.write_text(self.FAKE_CODEX.format(last=last))
+        fake.chmod(0o755)
+        extra = {"PATH": f"{temp}:{cli.auth.os.environ['PATH']}", "OPENAI_API_KEY": "k", "CODEX_API_KEY": "k", "CODEX_ACCESS_TOKEN": "k"}
+        with mock.patch.dict(cli.auth.os.environ, extra):
+            reason = cli.auth.refresh_with_codex(pathlib.Path(temp, "auth.json"))
+        return reason, json.loads(pathlib.Path(temp, "seen.json").read_text())
+
     def test_refresh_runs_codex_with_the_auth_files_home(self):
-        with tempfile.TemporaryDirectory() as temp, mock.patch.object(cli.auth.subprocess, "run") as run, \
-                mock.patch.dict(cli.auth.os.environ, {"OPENAI_API_KEY": "k", "CODEX_API_KEY": "k", "CODEX_ACCESS_TOKEN": "k"}):
-            cli.auth.refresh_with_codex(pathlib.Path(temp, "auth.json"))
-            argv, kwargs = run.call_args.args[0], run.call_args.kwargs
-            self.assertEqual(argv[:2], ["codex", "cloud"])
-            home = str(pathlib.Path(temp).absolute())
-            self.assertEqual((kwargs["env"]["CODEX_HOME"], kwargs["cwd"]), (home, home))
-            self.assertTrue(kwargs["capture_output"])
-            self.assertNotIn("OPENAI_API_KEY", kwargs["env"])
-            self.assertNotIn("CODEX_API_KEY", kwargs["env"])
-            self.assertNotIn("CODEX_ACCESS_TOKEN", kwargs["env"])
+        with tempfile.TemporaryDirectory() as temp:
+            reason, (argv, methods, cwd, env) = self.refresh_with_fake_codex(temp, last=1)
+            self.assertIsNone(reason)
+            self.assertEqual((argv, methods), (["app-server"], ["initialize", "initialized", "account/rateLimits/read"]))
+            self.assertEqual((env["CODEX_HOME"], pathlib.Path(cwd)), (str(pathlib.Path(temp).absolute()), pathlib.Path(temp).resolve()))
+            self.assertFalse({"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"} & env.keys())
+
+    def test_refresh_says_when_codex_stops_without_answering(self):
+        with tempfile.TemporaryDirectory() as temp:
+            reason, _ = self.refresh_with_fake_codex(temp, last=0)
+            self.assertIn("without answering", reason)
 
     def test_default_auth_file_follows_codex_home(self):
         with mock.patch.dict(cli.auth.os.environ, {"CODEX_HOME": "/codex-home"}):

@@ -13,7 +13,7 @@ A plan reads as complete to its author. This skill tests it against the code it 
 2. **Spawn one `Plan` subagent** (`model: sonnet`, the owner's choice for tabletops, 2026-11-25). Run it in the background when there is other work.
 3. **Brief it with the template below.** Fill in the plan path, the real code and config to read (repos, files, and how to read a remote main, e.g. `git show origin/main:<path>`), and four to six scenario groups specific to this plan.
 4. **Verify before folding in.** Check the 3-5 findings that would change the design against the code yourself (read the cited `path:line`). A subagent's claim is a lead, not evidence.
-5. **Revise the plan,** citing the tabletop. Name each finding the revision answers. Leftover risks the plan accepts become owner calls, stated flatly. Then the plan goes to its fresh Fable review: this is [LAWS.md](../../LAWS.md) §52's scenario walk run cheap first, and it replaces neither that review nor §52's second-family review.
+5. **Revise the plan,** citing the tabletop. Name each finding the revision answers. Leftover risks the plan accepts become owner calls, stated flatly. Then the plan goes to its fresh, independent review: this is [LAWS.md](../../LAWS.md) §52's scenario walk run cheap first, and it replaces neither that review nor §52's second-family review.
 6. **Re-run on a major revision.** Skip the re-run for wording changes.
 
 ## Brief template
