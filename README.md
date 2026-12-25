@@ -14,9 +14,8 @@ Opinionated engineering guides. **Start with the task, not a full-library read.*
 | Dated experiments and superseded plans | [RUST_CACHE_HISTORY.md](RUST_CACHE_HISTORY.md) |
 | Handing work to a GPT executor | official Codex: `codex exec` locally, Codex Cloud for cloud tasks; prompts open with [steering/GPT.md](steering/GPT.md) |
 | Current Codex Cloud jobs, environments, logs and API access using the official Codex login | [codex-cloud](skills/codex-cloud/SKILL.md) |
-| Landing one coupled multi-lane Rust change with a swarm | [rust-feature-swarm](skills/rust-feature-swarm/SKILL.md) |
 | Stress-testing a plan as if it had landed, before the owner reviews it | [future-tabletop](skills/future-tabletop/SKILL.md) |
-| Accounting for GitHub Actions minutes: spend, minutes per merged PR, waste, projection | [github-ci-accounting](skills/github-ci-accounting/SKILL.md) |
+| Accounting for GitHub Actions minutes: spend, minutes per merged PR, waste, projection | [ci_accounting.py](tools/github-ci-accounting/scripts/ci_accounting.py), `--help` |
 
 ## Loading and installation
 
@@ -27,8 +26,8 @@ when working in another repository. kache remains the standard host wrapper.
 Claude's global file imports `RUST_AGENT_RULES.md`; Codex's global `AGENTS.md` points at it. There
 is one copy.
 
-The Claude Code skills (`skills/rust-feature-swarm/`, `skills/future-tabletop/`, `skills/github-ci-accounting/`) install
-as symlinks, `ln -s ~/code/xrl/agents/skills/<name> ~/.claude/skills/<name>`, and update with
+`skills/future-tabletop/` installs
+as a symlink, `ln -s ~/code/xrl/agents/skills/future-tabletop ~/.claude/skills/future-tabletop`, and updates with
 `git pull --ff-only` on `main`.
 The self-contained `skills/codex-cloud/` skill can instead be copied in full to
 `~/.claude/skills/codex-cloud/`; it needs `uv`, the official `codex` CLI signed in with `codex login`, and, only for web-session-assisted HTTP calls,
