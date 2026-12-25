@@ -1,11 +1,11 @@
 ---
 name: codex-cloud
-description: Operate current Codex Cloud with the official Codex CLI's ChatGPT login. Discover environments/jobs, create or continue coding jobs, inspect status/logs/diffs, and access cataloged APIs. Use for Codex Cloud requests; `codex cloud --env` can't reach current environments (openai/codex#50182). Not blanket authority for paid work, mutations, secrets, approvals or deployment.
+description: Operate current Codex Cloud with the official Codex CLI's ChatGPT login. Discover environments/jobs, create or continue coding jobs, inspect status/logs/diffs, and access cataloged APIs. Use for Codex Cloud requests; the Codex CLI no longer has a `codex cloud` command. Not blanket authority for paid work, mutations, secrets, approvals or deployment.
 ---
 
 # Codex Cloud
 
-Use this skill's `scripts/codex_cloud.py` for Codex Cloud: the official `codex cloud --env` can't see current environments (openai/codex#50182); switch to `codex cloud exec` when that closes. Local GPT work is plain `codex exec`. The script loads the official Codex login from `${CODEX_HOME:-~/.codex}/auth.json` (`codex login`) at invocation time. The codex CLI owns refresh: when the access token is within five minutes of expiry, the script runs `codex cloud list` once so codex refreshes its own login, then re-reads it. Never modify the store yourself, copy tokens into prompts/environment variables, or read another provider's credentials. A refresh rotates the refresh token, so each concurrent consumer (the Mac, each cloud VM) needs its own `codex login`.
+Use this skill's `scripts/codex_cloud.py` for Codex Cloud: codex 0.179.0 has no `codex cloud` command. `codex exec --cloud --env <ENV_ID>` can start a job, but nobody has tried it here yet (openai/codex#50182 is still open). Local GPT work is plain `codex exec`. The script loads the official Codex login from `${CODEX_HOME:-~/.codex}/auth.json` (`codex login`) at invocation time. The codex CLI owns refresh: when the access token is within five minutes of expiry, the script asks codex for the account's rate limits once (through `codex app-server`), so codex refreshes its own login, then re-reads it. Never modify the store yourself, copy tokens into prompts/environment variables, or read another provider's credentials. A refresh rotates the refresh token, so each concurrent consumer (the Mac, each cloud VM) needs its own `codex login`.
 
 Run it with `uv run`; set `CC="$HOME/.claude/skills/codex-cloud/scripts/codex_cloud.py"` in each shell call (resolve relative to this skill for other installations). Help, catalogs, schemas and `--dry-run` are offline. Output is bounded, credential-redacted JSON/JSONL: compact workflow summaries by default, `--full` for details; generic `api` calls stay raw. Current jobs use JSON-RPC; legacy WHAM (`/backend-api/wham/...`) can legitimately be empty, so never silently fall back to it.
 
@@ -35,10 +35,10 @@ Follow the target repository's steering/authorization rules. Put repo/ref, task,
 
 ```sh
 uv run "$CC" jobs create --environment-id 'ACCOUNT~asenvcfg_ID' \
-  --prompt-file /absolute/path/prompt.txt --title 'Specific task' --model gpt-6.1-sol --effort xhigh --dry-run
+  --prompt-file /absolute/path/prompt.txt --title 'Specific task' --model gpt-6.2-sol --effort medium --dry-run
 
 # Only with authorization for this continuation:
-uv run "$CC" jobs continue THREAD_ID --prompt-file /absolute/path/followup.txt --effort xhigh --write
+uv run "$CC" jobs continue THREAD_ID --prompt-file /absolute/path/followup.txt --effort medium --write
 ```
 
 `jobs create` requires both `--model` and `--effort`, because an omitted model is the account default at its own default effort. Continue checks the effort against the thread's own model (read with `thread/read`) and refuses a `--model` that differs. Create checks the echo and refuses a mismatch before the turn; continue's effort is turn-only and unechoed.
