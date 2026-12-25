@@ -16,9 +16,8 @@ not automatic imports. If a required guide is unavailable, stop that action.
 | Worktree/cache architecture | [RUST_WORKTREES.md](RUST_WORKTREES.md) |
 | Measurements or past rollout decisions | [RUST_CACHE_HISTORY.md](RUST_CACHE_HISTORY.md) |
 | Offloading decided work to GPT | official Codex: `codex exec` locally, Codex Cloud for cloud tasks ([codex-cloud](skills/codex-cloud/SKILL.md)); never pi |
-| Landing one coupled multi-lane Rust change with concurrent editors | [rust-feature-swarm](skills/rust-feature-swarm/SKILL.md) |
 | Stress-testing a plan before the owner reviews it (post-landing failure timelines) | [future-tabletop](skills/future-tabletop/SKILL.md) |
-| GitHub Actions minutes: spend, minutes per merged PR, waste, month-end projection | [github-ci-accounting](skills/github-ci-accounting/SKILL.md) |
+| GitHub Actions minutes: spend, minutes per merged PR, waste, month-end projection | [ci_accounting.py](tools/github-ci-accounting/scripts/ci_accounting.py), `--help` |
 
 ## Agent and model evaluations
 
