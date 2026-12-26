@@ -8,8 +8,8 @@ Read for cache/worktree architecture. For commands and safety rules, read
 - Each worktree owns its `target/` and Cargo lock domain.
 - kache restores cached outputs using copy-on-write where supported.
 - APFS clones have separate inodes while sharing unchanged extents.
-- Private targets still grow; cleanup requires an ownership handoff preventing
-  new builds, followed by a check that no build is running.
+- Private targets still grow. kache's daemon can reap idle ones under Cargo's own locks
+  (`cache.auto_recover_targets`); by hand, follow the `free-up-worktree-space` skill.
 
 ## Why shared targets are wrong
 
@@ -23,9 +23,9 @@ See [measurements and sources](RUST_CACHE_HISTORY.md#shared-target-and-build-dir
 
 ## Copy-on-write is not hardlinking
 
-A clone separates mutation; a hardlink shares an inode. Never hardlink active
-outputs or chmod restored cache artifacts: a hardlink fallback can expose the
-store to writes. Do not switch wrappers on a kache-built target.
+A clone separates mutation; a hardlink shares an inode. APFS, and XFS made with
+`reflink=1`, restore by clone, and those files are writable (kache 0.22.0, #1059).
+Elsewhere kache may hardlink an `.rlib`, which stays read-only: never chmod it.
 
 A content-addressed cache is executable input. Key correctness, hidden proc-macro
 inputs, toolchain identity, and the local trust boundary matter more than hit rate.
@@ -44,11 +44,14 @@ source; checksum freshness addresses that problem, not compiled-in paths such as
 `CARGO_MANIFEST_DIR`. Path-sensitive units need separate validation or rebuilding.
 Never forge old source mtimes to obtain Fresh results.
 
-## Evidence and open checks
+## Checking the cache
 
-- [History](RUST_CACHE_HISTORY.md): experiments, alternatives, rollout snapshots.
-- [Validation](RUST_CACHE_VALIDATION.md): how to resolve outstanding checks.
-- [Host policy](RUST_AGENT_RULES.md): current settings and mandatory safety rules.
+`KACHE_VERIFY=1` recompiles every rustc hit and compares it with the restored files. A mismatch does **not**
+fail the build: read the `verify_compare` field on the build's hit events, where `content` is a real
+difference and `path-debug` is not. `KACHE_VERIFY_RESTORES=always` only re-hashes stored blobs. Record a run,
+with the head, toolchain and kache version, in [RUST_CACHE_HISTORY.md](RUST_CACHE_HISTORY.md).
+
+lldb on a kache-built binary needs `settings set target.source-map /kache/workspace <checkout>`.
 
 ## Relocated study sections
 

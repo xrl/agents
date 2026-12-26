@@ -31,4 +31,4 @@ Rules for a developer machine, not a cloud container. Rust compiler cache, targe
 
 ## Disk and reporting
 
-- Disk numbers (`df`, store and target sizes) go to the coordinator's journal, never a PR body (steering/GPT.md). RUST_AGENT_RULES asks for them for the owner and coordinator, not for reviewers.
+- Disk numbers (`df`, store and target sizes) go to the coordinator's journal, never a PR body (steering/GPT.md).
