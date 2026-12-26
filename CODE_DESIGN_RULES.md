@@ -17,11 +17,14 @@ generated contracts and enforce conformance to the chosen authority.
 
 - `cheminee/src/rest_api/api/api_v1.rs:24-37` derives the API with `#[OpenApi]`
   and `#[oai(...)]`.
-- `knievel/.github/workflows/ci.yml:162-169` runs
-  `cargo xtask openapi --check`.
+- `knievel/.github/workflows/ci.yml` runs `cargo xtask openapi --check`.
 
-### 10. Generated clients live in their own repo. Upstream commits, downstream publishes. Same tag.
+### 10. A published client lives in its own repo; a Rust consumer you own generates its client at build time.
 
+A Rust consumer vendors the OpenAPI document and generates the client in `build.rs`, so a call the document
+does not allow fails to compile and there is no client repo to release (cm does this with progenitor).
+
+For a client other people install, or one in another language:
 The server owns the spec and, on a tag, commits generated clients with that tag
 to client repos. Each client repo builds and publishes itself. This separates
 API source, generated artifact, and registry credentials while keeping bug
@@ -29,8 +32,7 @@ versions directly searchable.
 
 - `cheminee/.github/workflows/generate_ruby_gem.yaml:65-83` generates and
   pushes to `cheminee-ruby`; that repo runs `rake release`.
-- `knievel/.github/workflows/release.yml:299-315,362-369` generates from
-  `openapi.yaml` and pushes to its client repo for publication.
+- knievel generates `knievel-ruby` from `openapi.yaml` the same way.
 
 ## The Code & API Design Rules
 
@@ -48,7 +50,7 @@ at every propagation layer; choose the reporting boundary. Preserve diagnostic
 meaning without exposing credentials or sensitive payloads.
 
 - Add context; never erase causes or downgrade error specificity.
-- Typed errors at library/caller-decision boundaries; `anyhow` at application boundaries.
+- Typed errors wherever a caller decides on them; a repo may ban `anyhow` outright, as dekopon does.
 
 ### 35. Classify errors by the decision callers must make.
 
@@ -187,21 +189,47 @@ only what is malformed.
 
 ### Rust-specific applications
 
-- Never hold tracing `Entered`/`EnteredSpan` guards across `.await`; use
-  `.instrument(span)` or a synchronous `in_scope` instead.
-- No production `.unwrap()` or `.expect()`; both are welcome in tests.
-- Propagate causes, handle absence, or encode invariants; no panic or silent-fallback evasions.
-- No panics on user input; avoid unnecessary async dependencies.
-- `unsafe` requires justification and documented safety invariants.
-- Preserve project lints; prefer site-scoped `#[expect(..., reason = "...")]` over `#[allow]` for permitted exceptions.
-- Deny `unfulfilled_lint_expectations`; remove stale exceptions.
-- No lint exceptions to the production `.unwrap()`/`.expect()` ban.
-- `#[serde(deny_unknown_fields)]` (poem-openapi: `#[oai(deny_unknown_fields)]`) on every type
-  parsed at a boundary we own; no `flatten` in wire types; no `#[serde(default)]` or
-  `#[oai(default)]` on a field that carries authority. A missing `Option` reads as `None`:
-  make one that carries authority required (`null` for none).
+The compiler enforces these. A repo that owns Rust carries them, or its shared CI workflow does:
+
+```toml
+# Cargo.toml: [lints.*], or [workspace.lints.*] with `lints.workspace = true` in each crate
+[lints.rust]
+unsafe_code = "deny"
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+map_err_ignore = "deny"
+let_underscore_must_use = "deny"
+let_underscore_future = "deny"
+await_holding_lock = "deny"
+await_holding_invalid_type = "deny"
+undocumented_unsafe_blocks = "deny"
+allow_attributes = "deny"
+[lints.cargo]
+unused_dependencies = "deny" # Cargo 1.100; 1.98 only warns that it does not know the key
+```
+
+```toml
+# clippy.toml. Without the last line, await_holding_invalid_type checks nothing.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+await-holding-invalid-types = ["tracing::span::Entered", "tracing::span::EnteredSpan"]
+```
+
+CI runs `cargo clippy --workspace --all-targets --locked -- -D warnings`. What no lint can judge:
+
+- No `#[expect]` for `unwrap_used` or `expect_used` in production. Handle absence or put the invariant in a type.
+- `.ok()` and `unwrap_or_default()` drop a cause as surely as `map_err(|_| …)`, and no lint above sees them.
+- `#[serde(deny_unknown_fields)]` (poem-openapi: `#[oai(deny_unknown_fields)]`) on every type parsed at a
+  boundary we own, and no `flatten` in one. Three shapes need more: write an internally tagged unit
+  variant as `Unit {}`, or it ignores extra keys; put the attribute on a newtype variant's inner type; and take
+  the tag off before a poem-openapi union's variant parses, because with a `discriminator_name` the variant
+  refuses its own tag.
+- No `default` on a field that carries authority. A missing `Option` reads as `None`: make it required with
+  `#[serde(deserialize_with = "Option::deserialize")]`, which still takes `null` for none.
+- A map target takes the last of two duplicate keys silently. Parse authored maps through a type that refuses.
 
 Source: the snapshot above, **Change guidelines** and **Review checklist**;
 subsequent owner clarifications refine these rules.
-Do not copy Dekopon's full lint configuration.
-

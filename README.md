@@ -10,7 +10,6 @@ Opinionated engineering guides. **Start with the task, not a full-library read.*
 | Current host Rust policy | [RUST_AGENT_RULES.md](RUST_AGENT_RULES.md) |
 | Steering for GPT executors, read by URL at a pinned SHA | [steering/GPT.md](steering/GPT.md) |
 | Why private targets and copy-on-write | [RUST_WORKTREES.md](RUST_WORKTREES.md) |
-| Cache checks and evidence requirements | [RUST_CACHE_VALIDATION.md](RUST_CACHE_VALIDATION.md) |
 | Dated experiments and superseded plans | [RUST_CACHE_HISTORY.md](RUST_CACHE_HISTORY.md) |
 | Handing work to a GPT executor | official Codex: `codex exec` locally, Codex Cloud for cloud tasks; prompts open with [steering/GPT.md](steering/GPT.md) |
 | Current Codex Cloud jobs, environments, logs and API access using the official Codex login | [codex-cloud](skills/codex-cloud/SKILL.md) |
