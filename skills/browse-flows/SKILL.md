@@ -11,16 +11,16 @@ description: Drive a web UI from a script, not from model click-read loops. A fl
 3. act;
 4. append a trace step.
 
-It continues until a `done` state or a **yield**. States match on what the page shows, not on step order, so any run resumes from wherever the page is, and an unexpected popup is just a page with no state yet.
+It continues until a `done` state or a **yield**. States match on what the page shows, not on step order, so a rerun with `--run` resumes from wherever the page is, and an unexpected popup is just a page with no state yet.
 
-Stdlib Python 3.11+ (`tomllib`). It drives an existing `playwright-cli` session through `run-code`; that function is sandboxed, so nothing in it reads files or the environment.
+Stdlib Python 3.11+ (`tomllib`). It drives an existing `playwright-cli` session through `run-code`.
 
 ## Run
 
 ```sh
-BF=$HOME/.claude/skills/browse-flows/scripts/browse_flow.py
-python3 -I "$BF" check flows/openai-codex-device.toml
-python3 -I "$BF" run flows/openai-codex-device.toml --tab <purpose-tab> --var user_code=ABCD-EFGHI [--dry-run]
+SK=$HOME/.claude/skills/browse-flows BF=$SK/scripts/browse_flow.py
+python3 -I "$BF" check "$SK/flows/openai-codex-device.toml"
+python3 -I "$BF" run "$SK/flows/openai-codex-device.toml" --tab <purpose-tab> --var user_code=ABCD-EFGHI [--dry-run]
 ```
 
 - **`--tab`:** a purpose controller whose current tab carries `window.name == <tab>`, for example from campaign-trail's `claude-tab.sh <name> <url>`. The runner refuses `dekopon` (the owner's controller) and any tab whose name doesn't match.
@@ -35,7 +35,7 @@ The runner yields when:
 - no state matches, or more than one does;
 - the host is off the flow's allowlist;
 - an action's target isn't unique;
-- the page doesn't change after acting twice;
+- the page doesn't change after acting;
 - a `secret` state needs a value;
 - or `--max-steps` is reached.
 
@@ -93,4 +93,4 @@ do = [{ fill = { role = "textbox", var = "user_code" } }, { click = { role = "bu
 
 ## Flows live with their repository
 
-The skill ships the generic runner and one example flow, `flows/openai-codex-device.toml`. Its page map comes from live runs of an earlier helper, and the runner itself was validated live on its account and consent pages on 2026-11-18. Private flows stay in their own repositories: campaign-trail `tools/cloud-env/flows/`, rpi-homelab `skills/*/flows/`. Migrate an existing helper by writing its states, running `--dry-run` on each page, and then running it live with the owner watching.
+The skill ships the generic runner and one example flow, `flows/openai-codex-device.toml`. Its page map comes from live runs of an earlier helper, and the runner itself was validated live on its account and consent pages on 2026-11-18. Private flows stay in their own repositories, never here. Migrate an existing helper by writing its states, running `--dry-run` on each page, and then running it live with the owner watching.

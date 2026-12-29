@@ -259,6 +259,14 @@ class Flow(unittest.TestCase):
         code, _ = run(fake, dry_run=True, no_goto=False)
         self.assertEqual((code, fake.log), (0, []))
 
+    def test_dry_run_leaves_a_pending_decision_alone(self):
+        fake = Fake([page('/codex/device/upsell', [('button', 'Not now')])], {})
+        _, d = run(fake)
+        bf.main(['decide', str(d), '--click', '0'])
+        run(fake, d, run=str(d), dry_run=True)
+        self.assertFalse(clicks(fake))
+        self.assertTrue((d / 'decision.json').exists())
+
     def test_wrong_tab_refused(self):
         fake = Fake([page('/codex/device', [])], {}, window_name=lambda f: 'someone-else')
         with self.assertRaises(bf.FlowError):

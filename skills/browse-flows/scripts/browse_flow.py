@@ -351,7 +351,7 @@ class Run:
         last, acted = None, False
         for _ in range(args.max_steps):
             fp = self.fingerprint()
-            pending = self.decision(fp)
+            pending = None if args.dry_run else self.decision(fp)
             if pending:
                 code = self.apply(pending, fp)
                 if code is not None:
