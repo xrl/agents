@@ -6,6 +6,7 @@ Opinionated engineering guides. **Start with the task, not a full-library read.*
 |---|---|
 | Agent entrypoint and reading triggers | [AGENTS.md](AGENTS.md) |
 | Code/API taste, error handling, testing | [CODE_DESIGN_RULES.md](CODE_DESIGN_RULES.md) |
+| How Rust is written, in every project | [RUST_STYLE.md](RUST_STYLE.md) |
 | Build/release, GitOps, worktree conventions, multi-PR and multi-agent campaigns | [LAWS.md](LAWS.md) |
 | Current host Rust policy | [RUST_AGENT_RULES.md](RUST_AGENT_RULES.md) |
 | Steering for GPT executors, read by URL at a pinned SHA | [steering/GPT.md](steering/GPT.md) |

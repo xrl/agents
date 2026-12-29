@@ -356,5 +356,5 @@ a standing instruction to go and look.
 
 ## Relocated code rules
 
-Rules 9–10, 34–41 and 46–48, plus Rust-specific applications, now live in
-[CODE_DESIGN_RULES.md](CODE_DESIGN_RULES.md). Legacy anchors above retain old links.
+Rules 9–10, 34–41 and 46–48 now live in [CODE_DESIGN_RULES.md](CODE_DESIGN_RULES.md), and the
+Rust-specific applications in [RUST_STYLE.md](RUST_STYLE.md). Legacy anchors above retain old links.
