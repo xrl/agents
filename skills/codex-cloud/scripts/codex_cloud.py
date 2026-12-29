@@ -223,7 +223,7 @@ def environment_list(ctx):
 def environment_id(args):
     ident = args.environment_id
     if not re.fullmatch(r"(?:[A-Za-z0-9_-]+~)?asenvcfg_[A-Za-z0-9_-]+", ident):
-        raise CloudError("Expected a current asenvcfg_ environment-config ID, not a legacy environment/version/runtime ID")
+        raise CloudError("Expected a current asenvcfg_ environment-config ID, not a name or a legacy environment/version/runtime ID")
     return ident
 
 
