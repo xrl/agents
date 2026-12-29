@@ -22,5 +22,5 @@ uv run $CC jobs logs|diff|status <thread>
 - **A create that times out may have worked.** Look for the thread before trying again, or you pay for two.
 - **`idle` isn't finished.** Read the last turn's status.
 - Each machine needs its own `codex login`. A refresh cancels the old token, so copying the login file logs the other machine out.
-- Listing environments borrows the ChatGPT cookies from his `dekopon` browser. Leave that session open.
+- `jobs create` takes an environment's ID, never its name. If you only have the name, look the ID up in your project's docs first. `environments list` is the last resort: it borrows the ChatGPT cookies from his `dekopon` browser, so leave that session open.
 - Never answer a job's security or approval question for him.
