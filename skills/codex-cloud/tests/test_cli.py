@@ -68,6 +68,7 @@ def http_peer(responses):
 
         def respond(self):
             requests.append(self.command)
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
             status, body = next(responses)
             self.send_response(status)
             self.end_headers()
@@ -101,29 +102,156 @@ def context(**kwargs):
 
 
 class CliTests(unittest.TestCase):
-    def test_auth_reloads_the_current_pi_token(self):
-        def token(account, label, expiry):
-            claims = {"exp": expiry, "https://api.openai.com/auth": {"chatgpt_account_id": account}}
-            return "header." + base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=") + "." + label
+    @staticmethod
+    def codex_auth(path, account, label, expiry):
+        claims = {"exp": expiry, "https://api.openai.com/auth": {"chatgpt_account_id": account}}
+        value = "header." + base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=") + "." + label
+        path.write_text(json.dumps({"auth_mode": "chatgpt", "OPENAI_API_KEY": None, "last_refresh": "2026-11-21T00:00:00Z",
+                                    "tokens": {"access_token": value, "refresh_token": "r", "id_token": "i", "account_id": account}}))
+        return value
+
+    def test_auth_reloads_the_current_codex_token(self):
         with tempfile.TemporaryDirectory() as temp:
             path = pathlib.Path(temp, "auth.json")
             for label in ("first", "second"):
-                value = token("account", label, time.time()+3600)
-                path.write_text(json.dumps({"openai-codex": {"access": value, "accountId": "account"}}))
-                self.assertEqual(cli.auth.load_auth(path), (value, "account"))
-            path.write_text(json.dumps({"openai-codex": {"access": token("account", "expired", 1), "accountId": "account"}}))
-            with self.assertRaisesRegex(transport.CloudError, "expired"):
-                cli.auth.load_auth(path)
+                value = self.codex_auth(path, "account", label, time.time()+3600)
+                self.assertEqual(cli.auth.load_auth(path, refresh=self.fail), (value, "account"))
+
+    def test_expiring_token_is_refreshed_by_codex_then_reread(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp, "auth.json")
+            self.codex_auth(path, "account", "old", time.time()+60)
+            calls = []
+            def refresh(target):
+                calls.append(target)
+                self.codex_auth(path, "account", "new", time.time()+3600)
+            token, account = cli.auth.load_auth(path, refresh=refresh)
+            self.assertEqual((calls, token.rsplit(".", 1)[1], account), ([path], "new", "account"))
+
+    def test_parallel_callers_refresh_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp, "auth.json")
+            self.codex_auth(path, "account", "old", time.time()+60)
+            calls, barrier = [], threading.Barrier(4)
+            def refresh(target):
+                calls.append(target)
+                time.sleep(0.2)
+                self.codex_auth(path, "account", "new", time.time()+3600)
+            results = []
+            def caller():
+                barrier.wait()
+                results.append(cli.auth.load_auth(path, refresh=refresh)[0].rsplit(".", 1)[1])
+            threads = [threading.Thread(target=caller) for _ in range(4)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            self.assertEqual((len(calls), results), (1, ["new"] * 4))
+
+    def test_failed_refresh_keeps_a_token_with_more_than_30_seconds_left(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp, "auth.json")
+            value = self.codex_auth(path, "account", "still-valid", time.time()+120)
+            self.assertEqual(cli.auth.load_auth(path, refresh=lambda target: "codex ran past 60 seconds"), (value, "account"))
+
+    def test_expired_token_that_codex_cannot_refresh_fails_with_the_reason(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp, "auth.json")
+            self.codex_auth(path, "account", "expired", 1)
+            with self.assertRaisesRegex(transport.CloudError, "past 60 seconds"):
+                cli.auth.load_auth(path, refresh=lambda target: "codex ran past 60 seconds")
+
+    def test_refresh_needs_a_file_named_auth_json(self):
+        with mock.patch.object(cli.auth.subprocess, "Popen") as run:
+            self.assertIn("auth.json", cli.auth.refresh_with_codex("/tmp/other.json"))
+            run.assert_not_called()
+
+    def test_expired_token_that_codex_cannot_refresh_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp, "auth.json")
+            self.codex_auth(path, "account", "expired", 1)
+            with self.assertRaisesRegex(transport.CloudError, "codex login"):
+                cli.auth.load_auth(path, refresh=lambda target: None)
+
+    def test_token_and_account_must_agree(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp, "auth.json")
+            self.codex_auth(path, "account", "label", time.time()+3600)
+            record = json.loads(path.read_text())
+            record["tokens"]["account_id"] = "other"
+            path.write_text(json.dumps(record))
+            with self.assertRaisesRegex(transport.CloudError, "disagree"):
+                cli.auth.load_auth(path, refresh=self.fail)
+
+    FAKE_CODEX = """#!/usr/bin/env python3
+import json, os, sys
+methods = []
+for line in sys.stdin:
+    request = json.loads(line)
+    methods.append(request["method"])
+    if request.get("id") == {last}:
+        json.dump([sys.argv[1:], methods, os.getcwd(), dict(os.environ)], open("seen.json", "w"))
+        print(json.dumps({{"id": {last}, "result": {{}}}}), flush=True)
+        break
+"""
+
+    def refresh_with_fake_codex(self, temp, last):
+        fake = pathlib.Path(temp, "codex")
+        fake.write_text(self.FAKE_CODEX.format(last=last))
+        fake.chmod(0o755)
+        extra = {"PATH": f"{temp}:{cli.auth.os.environ['PATH']}", "OPENAI_API_KEY": "k", "CODEX_API_KEY": "k", "CODEX_ACCESS_TOKEN": "k"}
+        with mock.patch.dict(cli.auth.os.environ, extra):
+            reason = cli.auth.refresh_with_codex(pathlib.Path(temp, "auth.json"))
+        return reason, json.loads(pathlib.Path(temp, "seen.json").read_text())
+
+    def test_refresh_runs_codex_with_the_auth_files_home(self):
+        with tempfile.TemporaryDirectory() as temp:
+            reason, (argv, methods, cwd, env) = self.refresh_with_fake_codex(temp, last=1)
+            self.assertIsNone(reason)
+            self.assertEqual((argv, methods), (["app-server"], ["initialize", "initialized", "account/rateLimits/read"]))
+            self.assertEqual((env["CODEX_HOME"], pathlib.Path(cwd)), (str(pathlib.Path(temp).absolute()), pathlib.Path(temp).resolve()))
+            self.assertFalse({"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"} & env.keys())
+
+    def test_refresh_says_when_codex_stops_without_answering(self):
+        with tempfile.TemporaryDirectory() as temp:
+            reason, _ = self.refresh_with_fake_codex(temp, last=0)
+            self.assertIn("without answering", reason)
+
+    def test_default_auth_file_follows_codex_home(self):
+        with mock.patch.dict(cli.auth.os.environ, {"CODEX_HOME": "/codex-home"}):
+            self.assertEqual(cli.auth.default_auth_file(), "/codex-home/auth.json")
 
     def test_missing_auth_error_retains_cause_without_credentials(self):
         with self.assertRaisesRegex(transport.CloudError, "FileNotFoundError"):
-            cli.auth.load_auth("/does-not-exist/pi-auth-fixture")
+            cli.auth.load_auth("/does-not-exist/codex-auth-fixture")
 
     def test_cookie_redaction_preserves_noncredential_ids(self):
         secrets = transport.credential_secrets("oauth-token", {"Cookie": "oai-hlib=1; _account=account-id; __Secure-next-auth.session-token.0=private-cookie-123456789"})
         result = transport.redact({"id": "account-id~asenvcfg_123", "message": "private-cookie-123456789"}, secrets)
         self.assertEqual(result["id"], "account-id~asenvcfg_123")
         self.assertEqual(result["message"], "<redacted>")
+
+    def test_poll_deadlines_keep_receipts_and_cursors_without_another_read(self):
+        snapshot = {"thread_id": "fixture", "done": False}
+        page = {"data": [], "nextCursor": "older"}
+        for during_read in (False, True):
+            ctx = context()
+            ctx.emit = mock.Mock()
+            ctx.rpc = mock.Mock(return_value=contextlib.nullcontext(object()))
+            args = argparse.Namespace(id="fixture", action="wait", deadline=1, interval=10, turn_id=None)
+            clock = [0, 2] if during_read else [0, .5, 2]
+            with self.subTest(during_read=during_read), mock.patch.object(cli.time, "monotonic", side_effect=clock), mock.patch.object(cli.time, "sleep"):
+                with mock.patch.object(cli, "status_snapshot", return_value=snapshot) as read, self.assertRaises(transport.CloudError) as raised:
+                    cli.wait_status(ctx, args)
+                self.assertEqual(raised.exception.outcome, "still-running")
+                self.assertIs(raised.exception.receipt, snapshot)
+                read.assert_called_once()
+            args = argparse.Namespace(id="fixture", follow=True, limit=1, deadline=1, interval=10, turn_id=None, cursor=None)
+            clock = [0, 0, 2] if during_read else [0, 0, .5, 2]
+            with self.subTest(during_read=during_read), mock.patch.object(cli.time, "monotonic", side_effect=clock), mock.patch.object(cli.time, "sleep"):
+                with mock.patch.object(cli, "do_rpc", return_value=page) as read:
+                    self.assertEqual(cli.logs(ctx, args), {"follow_ended": "deadline", "job_cancelled": False, "nextCursor": "older"})
+                read.assert_called_once()
 
     def test_follow_detects_a_newest_page_gap_before_advancing(self):
         def page(ident):
@@ -426,6 +554,16 @@ class CliTests(unittest.TestCase):
         with self.assertRaisesRegex(transport.CloudError, "--write"):
             session.validate_message(context(), {"id": 22, "result": {"decision": "accept"}}, {}, {22})
 
+    def test_session_ids_accept_json_strings_and_integers_but_not_booleans(self):
+        for ident in ("read", 17, True, False, None, 1.5, [], {}):
+            message = {"id": ident, "method": "thread/read", "params": {"threadId": "fixture"}}
+            with self.subTest(ident=ident):
+                if type(ident) in (str, int):
+                    self.assertEqual(session.validate_message(context(), message, {}, set()), ("request", False))
+                else:
+                    with self.assertRaisesRegex(transport.CloudError, "string/integer id"):
+                        session.validate_message(context(), message, {}, set())
+
     def test_session_write_request_checked_before_send(self):
         with self.assertRaisesRegex(transport.CloudError, "--write"):
             session.validate_message(context(), {"id": "one", "method": "turn/start", "params": {}}, {}, set())
@@ -440,6 +578,48 @@ class CliTests(unittest.TestCase):
             self.assertEqual([r["method"] for r in peer.requests], ["initialize", "initialized", "thread/read"])
             self.assertEqual(peer.headers["ChatGPT-Account-Id"], "fixture-account")
             self.assertIn("openai-bearer.fixture-token", peer.headers["Sec-WebSocket-Protocol"])
+
+    def test_continue_preserves_turn_input_and_admission_or_disconnect_receipt(self):
+        for disconnect in (False, True):
+            def reply(req):
+                if req["method"] == "thread/read":
+                    return {"result": {"thread": {"id": "known-thread", "model": "thread-model", "reasoningEffort": "low"}}}
+                if req["method"] == "turn/start":
+                    return "disconnect" if disconnect else {"result": {"turn": {"id": "admitted-turn", "status": "inProgress"}}}
+                return {"result": {}}
+            with self.subTest(disconnect=disconnect), tempfile.TemporaryDirectory() as temp:
+                prompt = pathlib.Path(temp, "prompt")
+                prompt.write_text("Authorized follow-up")
+                with SocketPeer(reply) as peer, mock.patch.object(cli.auth, "load_auth", return_value=("token", "account")):
+                    code, lines = execute(["jobs", "continue", "known-thread", "--prompt-file", str(prompt),
+                                           "--client-message-id", "stable-message", "--write"])
+                writes = [r for r in peer.requests if r["method"] in ("thread/resume", "turn/start")]
+                self.assertEqual([r["method"] for r in writes], ["thread/resume", "turn/start"])
+                self.assertEqual(writes[0]["params"], {"threadId": "known-thread", "excludeTurns": True})
+                self.assertEqual(writes[1]["params"], {"threadId": "known-thread", "clientUserMessageId": "stable-message",
+                    "input": [{"type": "text", "text": "Authorized follow-up", "text_elements": []}]})
+                self.assertEqual(code, 2 if disconnect else 0)
+                receipt = {"thread_id": "known-thread", "client_message_id": "stable-message", "model": "thread-model",
+                           "reasoning_effort": "low", "reasoning_effort_scope": "thread"}
+                self.assertEqual(lines[0]["receipt"], receipt)
+                receipt["stage"] = "thread/resume" if disconnect else "turn-admitted"
+                if disconnect:
+                    self.assertEqual(lines[-1]["outcome"], "unknown")
+                else:
+                    receipt["turn_id"] = "admitted-turn"
+                self.assertEqual(lines[-1]["receipt"], receipt)
+
+    def test_batch_preserves_completed_count_when_the_next_call_fails(self):
+        def reply(req):
+            return "disconnect" if req["method"] == "thread/archive" else {"result": {"thread": {"id": "fixture"}}}
+        requests = [{"method": method, "params": {"threadId": "fixture"}} for method in ("thread/read", "thread/archive")]
+        with SocketPeer(reply) as peer, mock.patch.object(cli.auth, "load_auth", return_value=("token", "account")):
+            code, lines = execute(["api", "batch", "--requests", json.dumps(requests), "--write"])
+        self.assertEqual(code, 2)
+        self.assertEqual(lines[0], {"method": "thread/read", "result": {"thread": {"id": "fixture"}}})
+        self.assertEqual(lines[-1]["outcome"], "unknown")
+        self.assertEqual(lines[-1]["receipt"], {"completed_calls": 1})
+        self.assertEqual([r["method"] for r in peer.requests].count("thread/archive"), 1)
 
     def test_create_disconnect_preserves_receipt_and_unknown_outcome(self):
         def reply(req):

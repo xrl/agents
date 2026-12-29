@@ -5,7 +5,7 @@
 Commands, caps, versions, and proposed gates below describe those dates; do not
 execute them merely because they appear here. Current operation belongs to
 [RUST_AGENT_RULES.md](RUST_AGENT_RULES.md); verification work starts with
-[RUST_CACHE_VALIDATION.md](RUST_CACHE_VALIDATION.md). kache is standard.
+[RUST_WORKTREES.md](RUST_WORKTREES.md#checking-the-cache). kache is standard.
 
 ## Verdict
 
@@ -32,7 +32,7 @@ There is no VFS route. macOS has no overlayfs, and FSKit, macFUSE and fuse-t all
 
 ## Current machine state
 
-For current configuration, see [RUST_AGENT_RULES.md](RUST_AGENT_RULES.md#machine-state).
+For current configuration, see [RUST_AGENT_RULES.md](RUST_AGENT_RULES.md).
 History: sccache 0.17.0 was the default until 2026-09-17, with an 8 GiB cap after the 2026-09
 disk incident; kache ran as an env-override pilot (`RUSTC_WRAPPER=/opt/homebrew/bin/kache`) for
 pi-run builds from 2026-09-11.
@@ -138,7 +138,7 @@ Since 2026-08-18:
 - **0.19.0:** fixes missing source info in macOS dSYMs for cached debug builds (#996).
 - **Maintenance:** one effective maintainer; 0.14.2 → 0.19.0 took 27 days. Pin versions and treat upgrades as events.
 
-Open (checked 2026-09-11):
+Open when checked 2026-09-11; #971 and #998 have both closed since (kache 0.22.0 and 0.20.0):
 
 - **#971, no fix PR.** Restored rlib/rmeta keep the store's mode 444, so a later non-kache build in that target fails with "not writeable".
   - Cargo's fingerprint ignores `RUSTC_WRAPPER`: switching sccache→kache is safe, kache→sccache breaks.
@@ -151,7 +151,7 @@ Open (checked 2026-09-11):
 - **#720:** the macOS daemon times out on restart.
 
 Historical verification command; confirm installed-version semantics and obtain
-build authorization through [RUST_CACHE_VALIDATION.md](RUST_CACHE_VALIDATION.md)
+build authorization through [RUST_WORKTREES.md](RUST_WORKTREES.md#checking-the-cache)
 before use:
 
 ```bash
@@ -246,7 +246,7 @@ Do not put `RUSTC_BOOTSTRAP=1` or nightly Cargo into the global developer path t
 ## Agent rules
 
 Moved to [RUST_AGENT_RULES.md](RUST_AGENT_RULES.md), the single canonical copy that
-`~/.claude/CLAUDE.md` imports and `~/.pi/agent/AGENTS.md` mirrors.
+`~/.claude/CLAUDE.md` imports and `~/.codex/AGENTS.md` points at (pi's mirror retired 2026-11-21).
 
 ## Sources
 

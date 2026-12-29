@@ -17,11 +17,14 @@ generated contracts and enforce conformance to the chosen authority.
 
 - `cheminee/src/rest_api/api/api_v1.rs:24-37` derives the API with `#[OpenApi]`
   and `#[oai(...)]`.
-- `knievel/.github/workflows/ci.yml:162-169` runs
-  `cargo xtask openapi --check`.
+- `knievel/.github/workflows/ci.yml` runs `cargo xtask openapi --check`.
 
-### 10. Generated clients live in their own repo. Upstream commits, downstream publishes. Same tag.
+### 10. A published client lives in its own repo; a Rust consumer you own generates its client at build time.
 
+A Rust consumer vendors the OpenAPI document and generates the client in `build.rs`, so a call the document
+does not allow fails to compile and there is no client repo to release (cm does this with progenitor).
+
+For a client other people install, or one in another language:
 The server owns the spec and, on a tag, commits generated clients with that tag
 to client repos. Each client repo builds and publishes itself. This separates
 API source, generated artifact, and registry credentials while keeping bug
@@ -29,8 +32,7 @@ versions directly searchable.
 
 - `cheminee/.github/workflows/generate_ruby_gem.yaml:65-83` generates and
   pushes to `cheminee-ruby`; that repo runs `rake release`.
-- `knievel/.github/workflows/release.yml:299-315,362-369` generates from
-  `openapi.yaml` and pushes to its client repo for publication.
+- knievel generates `knievel-ruby` from `openapi.yaml` the same way.
 
 ## The Code & API Design Rules
 
@@ -48,7 +50,7 @@ at every propagation layer; choose the reporting boundary. Preserve diagnostic
 meaning without exposing credentials or sensitive payloads.
 
 - Add context; never erase causes or downgrade error specificity.
-- Typed errors at library/caller-decision boundaries; `anyhow` at application boundaries.
+- Typed errors wherever a caller decides on them; a repo may ban `anyhow` outright, as dekopon does.
 
 ### 35. Classify errors by the decision callers must make.
 
@@ -92,13 +94,14 @@ request-specific mutable state into a global singleton.
 ### 39. New public surface needs a real consumer now.
 
 A new production public item, production dependency, config field, or error
-variant needs a non-test consumer in the same change. Development dependencies
-need an actual test, benchmark, or tooling consumer in that change; they need no
-artificial production use. Otherwise keep it private or delete it: parsed but
-unread configuration and unreachable variants are not useful scaffolding.
-For a library whose consumers ship separately, an explicit supported external
-use case and contract tests are the named exception; speculative extensibility
-is not.
+variant needs a non-test consumer in the same change: code that reads it, not a
+deployment that sets it, so a documented knob nothing sets yet stays.
+Development dependencies need an actual test, benchmark, or tooling consumer in
+that change; they need no artificial production use. Otherwise keep it private
+or delete it: parsed but unread configuration and unreachable variants are not
+useful scaffolding. For a library whose consumers ship separately, an explicit
+supported external use case and contract tests are the named exception;
+speculative extensibility is not.
 
 ### 40. Keep one definition per fact; test unavoidable mirrors.
 
@@ -164,19 +167,69 @@ the thing being recorded never chooses it.
   types; a span that started over five hours before it was sent was rejected
   with only a log line.
 
+### 61. Parse strictly at every boundary we own; refuse what the type does not name.
+
+Where one owner ships both sides (a server and its generated client, a writer
+and the store it reads back, a config file and its loader), every parse refuses
+an unknown key and names it. Unflatten wire types: nest an object per concern
+instead of merging them, because a flattened type cannot refuse a key. A field
+whose absence changes what happens (a review stage, a grant, a packet's
+contents) has no default: make it required, and spell none as `null` or `[]`.
+A default that stays carries one line saying why its absence is neutral. Both
+sides refuse, because both ship together and a fix rolls out in one release; a
+tolerant reader only turns a typo into a silent behaviour change. Wire formats
+a third party owns are the exception: there, skip what is unknown and refuse
+only what is malformed.
+
+- **Receipt, a work-queue service, 2026-12-07:** a misspelt key in a lane
+  table was ignored and the lane's review list defaulted to empty, so that
+  lane's work would have shipped unreviewed. Fixed by refusing unknown keys in
+  every request body, query, token and stored record, nesting each lane's
+  parts, and making the review list required.
+
 ### Rust-specific applications
 
-- Never hold tracing `Entered`/`EnteredSpan` guards across `.await`; use
-  `.instrument(span)` or a synchronous `in_scope` instead.
-- No production `.unwrap()` or `.expect()`; both are welcome in tests.
-- Propagate causes, handle absence, or encode invariants; no panic or silent-fallback evasions.
-- No panics on user input; avoid unnecessary async dependencies.
-- `unsafe` requires justification and documented safety invariants.
-- Preserve project lints; prefer site-scoped `#[expect(..., reason = "...")]` over `#[allow]` for permitted exceptions.
-- Deny `unfulfilled_lint_expectations`; remove stale exceptions.
-- No lint exceptions to the production `.unwrap()`/`.expect()` ban.
+The compiler enforces these. A repo that owns Rust carries them, or its shared CI workflow does:
+
+```toml
+# Cargo.toml: [lints.*], or [workspace.lints.*] with `lints.workspace = true` in each crate
+[lints.rust]
+unsafe_code = "deny"
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+map_err_ignore = "deny"
+let_underscore_must_use = "deny"
+let_underscore_future = "deny"
+await_holding_lock = "deny"
+await_holding_invalid_type = "deny"
+undocumented_unsafe_blocks = "deny"
+allow_attributes = "deny"
+[lints.cargo]
+unused_dependencies = "deny" # Cargo 1.100; 1.98 only warns that it does not know the key
+```
+
+```toml
+# clippy.toml. Without the last line, await_holding_invalid_type checks nothing.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+await-holding-invalid-types = ["tracing::span::Entered", "tracing::span::EnteredSpan"]
+```
+
+CI runs `cargo clippy --workspace --all-targets --locked -- -D warnings`. What no lint can judge:
+
+- No `#[expect]` for `unwrap_used` or `expect_used` in production. Handle absence or put the invariant in a type.
+- `.ok()` and `unwrap_or_default()` drop a cause as surely as `map_err(|_| …)`, and no lint above sees them.
+- `#[serde(deny_unknown_fields)]` (poem-openapi: `#[oai(deny_unknown_fields)]`) on every type parsed at a
+  boundary we own, and no `flatten` in one. Three shapes need more: write an internally tagged unit
+  variant as `Unit {}`, or it ignores extra keys; put the attribute on a newtype variant's inner type; and take
+  the tag off before a poem-openapi union's variant parses, because with a `discriminator_name` the variant
+  refuses its own tag.
+- No `default` on a field that carries authority. A missing `Option` reads as `None`: make it required with
+  `#[serde(deserialize_with = "Option::deserialize")]`, which still takes `null` for none.
+- A map target takes the last of two duplicate keys silently. Parse authored maps through a type that refuses.
 
 Source: the snapshot above, **Change guidelines** and **Review checklist**;
 subsequent owner clarifications refine these rules.
-Do not copy Dekopon's full lint configuration.
-

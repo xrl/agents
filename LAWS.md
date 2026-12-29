@@ -68,17 +68,13 @@ a JWT for the same workflow identity. Therefore:
 - grant it only to a minimal publish job; use only `contents: read` if checkout
   is required;
 - SHA-pin every direct `uses:` and every transitive `uses:` inside composites;
-- build, test, and verify packages in an unprivileged job first;
-- do not rerun compilation in the privileged job: ordinary `cargo publish`
-  verification can execute build scripts and procedural macros. An earlier
-  dry run does not isolate a later privileged compilation;
-- bind the upload to the exact verified package contents: record package
-  digests in the unprivileged phase, transfer those artifacts through a trusted
-  handoff, and verify their digests before upload. Use an upload path that does
-  not rebuild them. If using `cargo publish --no-verify`, note that it may still
-  repackage: compare the actual upload package to the verified artifact and
-  establish that packaging cannot execute untrusted code for the selected
-  Cargo version. The flag alone is not an artifact-identity guarantee;
+- build, test and verify packages in an unprivileged job first (`cargo package --workspace --locked`) and publish with
+  `cargo publish --no-verify`, so the privileged job compiles nothing: a verifying publish runs build
+  scripts and proc macros with the registry token in their environment;
+- bind the upload to what was verified: `--no-verify` still repackages, so record each `.crate` digest in
+  the unprivileged job and compare it in the publish job before the upload. The flag alone is not an
+  artifact-identity guarantee;
+- restore no build cache in the publish job;
 - bind a protected GitHub Environment when reviewer/ref gates are available and
   register the same environment at crates.io; and
 - expose the temporary token only to the publish step; never persist or log it.
@@ -104,9 +100,7 @@ A committed wrapper must be installed in every environment covered by that
 configuration. Prefer host-global config over imposing it on every clone.
 Current host/container policy: [RUST_AGENT_RULES.md](RUST_AGENT_RULES.md).
 
-### 22. Historical sccache measurements are not kache policy.
-
-See [RUST_CACHE_HISTORY.md](RUST_CACHE_HISTORY.md).
+<a id="22-historical-sccache-measurements-are-not-kache-policy"></a>
 
 ### 23. An abandoned worktree hoards its target/ forever. Remove worktrees when the branch lands.
 
@@ -137,9 +131,7 @@ git worktree add .worktrees/perf-make-faster -b perf/make-faster
 
 - `cargo clean` is not worktree hygiene: reap landed worktrees, not live targets.
 
-### 32. Share bytes, not Cargo lock domains.
-
-See [RUST_WORKTREES.md](RUST_WORKTREES.md).
+<a id="32-share-bytes-not-cargo-lock-domains"></a>
 
 ### 55. Label what a run creates in Docker; release it when the result is recorded.
 
