@@ -187,14 +187,14 @@ Adding less code leaves fewer places for mistakes.
 
 ## Comments
 
-The owner reads the code, and every comment is text he has to read past. Write none by default. Add one only to state a
+The owner reads the code, and every comment is text to read past. Write none by default. Add one only to state a
 constraint the code cannot show: an ordering requirement, an invariant other code relies on that the types do not
 enforce, the security reason behind a restriction that looks arbitrary, an upstream workaround with its link, or why the
 obvious simpler alternative is wrong here. One sentence, at the site.
 
 Write no `///` or `//!`: prose docs drift from the code beside them. The exceptions are text a binary or a model reads,
 and tests: clap `///` (it is the `--help` text), `///` on `JsonSchema` input fields (it is the schema description a model
-sees), doctests, and `// SAFETY:`. A default that stays keeps the one line that
+sees), `///` on poem-openapi types and endpoints (it is the published API's description), doctests, and `// SAFETY:`. A default that stays keeps the one line that
 [rule 61](CODE_DESIGN_RULES.md#61-parse-strictly-at-every-boundary-we-own-refuse-what-the-type-does-not-name) asks for.
 
 - Yes: `// The descriptor closes before accounting is released; unlink alone is not disk reclamation.`
