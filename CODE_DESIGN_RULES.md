@@ -43,27 +43,28 @@ is a policy receipt, not a claim that every implementation already complies.
 ### 34. Preserve error causes; report each failure once.
 
 Return an error that names the failed operation and preserves its cause, or
-record the cause at the point where the error is deliberately discarded.
+record the cause, with its kind or errno, at the point where the error is
+deliberately discarded.
 Silent `map_err(|_| …)`, `let _ = fallible()`, and multi-cause checks collapsed
-into a bool lose the evidence needed to debug. Avoid logging the same failure
+into a bool or an `Option` lose the evidence needed to debug. Avoid logging the same failure
 at every propagation layer; choose the reporting boundary. Preserve diagnostic
 meaning without exposing credentials or sensitive payloads.
 
 - Add context; never erase causes or downgrade error specificity.
-- Typed errors wherever a caller decides on them; a repo may ban `anyhow` outright, as dekopon does.
+- Typed errors wherever a caller decides on them. In Rust, that means no `anyhow` ([Errors](RUST_STYLE.md#errors)).
 
 ### 35. Classify errors by the decision callers must make.
 
 Model retryable versus permanent failures and executed versus not-executed
 outcomes where callers need those distinctions. Preserve an unknown outcome
 when an external effect may have happened; a timeout is not proof it did not.
-Never label permanent exhaustion transient or exit successfully with essential
-daemon work dead.
+Never label permanent exhaustion transient or completed work timed out, and never
+exit successfully with essential daemon work dead.
 
 ### 36. Report all validation conflicts together.
 
-For authored configuration, collect independent conflicts and return them in
-one diagnostic pass. Never silently use last-wins duplicate keys. A malformed
+When validating, authored configuration above all, collect independent conflicts
+and return them in one diagnostic pass. Never silently use last-wins duplicate keys. A malformed
 structure or unsafe dependency can prevent further checks; stop those checks
 rather than inventing secondary errors. Keep diagnostic work and output bounded.
 Test at least two simultaneous independent conflicts and assert both are reported.
@@ -71,7 +72,7 @@ Test at least two simultaneous independent conflicts and assert both are reporte
 ### 37. Bound everything that grows or blocks; give it an owner.
 
 Set limits for retained state and peer-controlled allocations. Enforce claimed
-lengths rather than trusting them when preallocating. Give threads, connections,
+lengths and never preallocate from one. Give threads, connections,
 and network reads an explicit lifecycle, deadlines where they can stall, and
 an observer for failure or exit. State retained across turns needs eviction or
 deduplication; deduplication alone does not bound unique entries.
@@ -120,8 +121,8 @@ otherwise independent security boundaries.
 Name tests for the behavior they guarantee and keep them beside the owning
 code. Exercise failure paths and assert that the surfaced error or diagnostic
 retains the cause, rather than merely asserting failure. Pin stable CLI output
-where it is a contract. Use loopback mock peers; never depend on another
-application's real credential store.
+where it is a contract. Use loopback mock peers; never read another
+application's credential store.
 
 ### 46. Limits are resources, never call sites.
 
@@ -154,14 +155,19 @@ consumer, move them all in one release.
 ### 48. Telemetry is typed, conventionally named and best effort.
 
 Use the OpenTelemetry semantic-convention name where one exists. Numbers are
-numbers. A list is an array under a fixed name, with parallel arrays for pairs;
-redaction replaces a value and keeps its position. Data never becomes an
-attribute name and a map is never sent: every distinct name is a column in the
-store. Nothing long-lived is one span; record a start and an end and link them.
+numbers. A list is an array under a fixed name, with parallel arrays for pairs, and
+never JSON inside a string; redaction replaces a value and keeps its position. Data
+never becomes an attribute name and a map is never sent: every distinct name is a
+column in the store. Nothing long-lived is one span; record a start and an end and
+link them. A rollup is a log record, which keeps its number types.
 Delivery is best effort: a full queue drops and counts, and nothing in a
 serving path waits on an exporter. Depth is the owner's dial, per category, and
 the thing being recorded never chooses it.
 
+- Yes: `http.response.body.size = 12288`; `url.query.keys = ["q", "page"]` beside
+  `url.query.values = ["rust", "[redacted]"]`; a job as a `job.started` and a
+  `job.finished` record, linked.
+- No: `url.query.q = "rust"`; `"12 KiB"`; one span held open for a job's life.
 - **Receipt, rpi OpenObserve, 2026-09-29:** map attributes became one column
   per key; span scalars were stored as strings while log records kept their
   types; a span that started over five hours before it was sent was rejected
@@ -189,47 +195,8 @@ only what is malformed.
 
 ### Rust-specific applications
 
-The compiler enforces these. A repo that owns Rust carries them, or its shared CI workflow does:
-
-```toml
-# Cargo.toml: [lints.*], or [workspace.lints.*] with `lints.workspace = true` in each crate
-[lints.rust]
-unsafe_code = "deny"
-[lints.clippy]
-unwrap_used = "deny"
-expect_used = "deny"
-panic = "deny"
-map_err_ignore = "deny"
-let_underscore_must_use = "deny"
-let_underscore_future = "deny"
-await_holding_lock = "deny"
-await_holding_invalid_type = "deny"
-undocumented_unsafe_blocks = "deny"
-allow_attributes = "deny"
-[lints.cargo]
-unused_dependencies = "deny" # Cargo 1.100; 1.98 only warns that it does not know the key
-```
-
-```toml
-# clippy.toml. Without the last line, await_holding_invalid_type checks nothing.
-allow-unwrap-in-tests = true
-allow-expect-in-tests = true
-allow-panic-in-tests = true
-await-holding-invalid-types = ["tracing::span::Entered", "tracing::span::EnteredSpan"]
-```
-
-CI runs `cargo clippy --workspace --all-targets --locked -- -D warnings`. What no lint can judge:
-
-- No `#[expect]` for `unwrap_used` or `expect_used` in production. Handle absence or put the invariant in a type.
-- `.ok()` and `unwrap_or_default()` drop a cause as surely as `map_err(|_| …)`, and no lint above sees them.
-- `#[serde(deny_unknown_fields)]` (poem-openapi: `#[oai(deny_unknown_fields)]`) on every type parsed at a
-  boundary we own, and no `flatten` in one. Three shapes need more: write an internally tagged unit
-  variant as `Unit {}`, or it ignores extra keys; put the attribute on a newtype variant's inner type; and take
-  the tag off before a poem-openapi union's variant parses, because with a `discriminator_name` the variant
-  refuses its own tag.
-- No `default` on a field that carries authority. A missing `Option` reads as `None`: make it required with
-  `#[serde(deserialize_with = "Option::deserialize")]`, which still takes `null` for none.
-- A map target takes the last of two duplicate keys silently. Parse authored maps through a type that refuses.
+How these rules look in Rust, the lints that carry them and the rest of the owner's Rust style are in
+[RUST_STYLE.md](RUST_STYLE.md).
 
 Source: the snapshot above, **Change guidelines** and **Review checklist**;
 subsequent owner clarifications refine these rules.
