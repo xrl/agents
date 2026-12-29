@@ -51,8 +51,9 @@ def read_auth(path):
 def refresh_with_codex(path):
     """Have the official codex CLI refresh its own login: any authenticated codex call does it inside the window.
 
+    Asks a private `codex app-server` for the account's limits, which costs nothing (`codex cloud` is gone in 0.179.0).
     Returns why a refresh may not have happened (or None); the caller re-reads the file either way, because codex
-    persists a refresh before its list request, so a slow or failed list can still leave a fresh login on disk."""
+    persists a refresh before it asks for the limits, so a slow or failed answer can still leave a fresh login on disk."""
     path = pathlib.Path(path).expanduser().absolute()
     if path.name != "auth.json":
         return f"--auth-file must be <CODEX_HOME>/auth.json for codex to refresh it, not {path.name}"
@@ -60,15 +61,29 @@ def refresh_with_codex(path):
     env = {key: value for key, value in os.environ.items()
            if key not in ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN")}
     env["CODEX_HOME"] = home
+    requests = ({"id": 0, "method": "initialize", "params": {"clientInfo": {"name": "codex-cloud-skill", "version": "1"}}},
+                {"method": "initialized"}, {"id": 1, "method": "account/rateLimits/read"})
+    late = threading.Event()
     try:
-        # cwd=home: codex appends a relative error.log (with the account id) to its working directory.
-        subprocess.run(["codex", "cloud", "list", "--limit", "1", "--json"], env=env, cwd=home,
-                       stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
-    except OSError as e:
-        return f"cannot execute codex ({type(e).__name__}, errno={e.errno})"
-    except subprocess.TimeoutExpired:
+        with subprocess.Popen(["codex", "app-server"], env=env, cwd=home, text=True, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as server:
+            timer = threading.Timer(60, lambda: (late.set(), server.kill()))
+            timer.start()
+            try:
+                # stdin stays open until the answer: codex exits when it closes.
+                server.stdin.write("".join(json.dumps(request) + "\n" for request in requests))
+                server.stdin.flush()
+                answered = any(json.loads(line).get("id") == 1 for line in server.stdout)
+                server.stdin.close()
+                server.wait()
+            finally:
+                timer.cancel()
+                server.kill()
+    except (OSError, ValueError) as e:
+        return f"cannot run codex app-server ({type(e).__name__}, errno={getattr(e, 'errno', None)})"
+    if late.is_set():
         return "codex ran past 60 seconds"
-    return None
+    return None if answered else "codex app-server stopped without answering; update the codex CLI"
 
 
 def load_auth(path, refresh=refresh_with_codex):
