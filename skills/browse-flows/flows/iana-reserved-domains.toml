@@ -1,0 +1,19 @@
+# Example: a read-only walk through three public pages about reserved domain names. It signs in nowhere, fills
+# nothing and changes nothing; www.iana.org's robots.txt allows every page.
+# The middle page, /domains/reserved, has no state here on purpose: the runner stops there and asks its agent, who
+# answers with `decide --click N` on the "Root Zone Management" link.
+name = "iana-reserved-domains"
+hosts = ["www.iana.org"]
+start = "https://www.iana.org/help/example-domains"
+capture_headings = true
+
+[[state]]
+id = "example-domains"
+kind = "nav"
+match = { path = "^/help/example-domains$", controls = [{ role = "link", name = "IANA-managed Reserved Domains" }] }
+do = { click = { role = "link", name = "IANA-managed Reserved Domains" } }
+
+[[state]]
+id = "root-zone"
+kind = "done"
+match = { path = "^/domains/root$", text = ["root zone management"] }

@@ -16,6 +16,7 @@ Opinionated engineering guides. **Start with the task, not a full-library read.*
 | Current Codex Cloud jobs, environments, logs and API access using the official Codex login | [codex-cloud](skills/codex-cloud/SKILL.md) |
 | Stress-testing a plan as if it had landed, before the owner reviews it | [future-tabletop](skills/future-tabletop/SKILL.md) |
 | Accounting for GitHub Actions minutes: spend, minutes per merged PR, waste, projection | [ci_accounting.py](tools/github-ci-accounting/scripts/ci_accounting.py), `--help` |
+| Driving a web UI from a flow file that traces every click and yields unknown pages to the agent | [browse-flows](skills/browse-flows/SKILL.md) |
 
 ## Loading and installation
 
