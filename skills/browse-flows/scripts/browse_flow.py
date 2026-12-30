@@ -59,15 +59,19 @@ const nameOf = (e, role) => {
 # field that is the owner's to fill (a password, a login code, a card).
 GUARD_JS = r"""
 const guard = async page => {
-  let owner_field = false;
-  for (const f of page.frames()) {
-    owner_field = await f.locator('input').evaluateAll(all => all.some(e => {
-      if (!e.getClientRects().length) return false;
-      const words = [e.name, e.id, e.placeholder, e.getAttribute('aria-label'), ...[...(e.labels || [])].map(l => l.innerText)].join(' ');
-      return e.type === 'password' || /password|one-time-code|\bcc-/.test(e.getAttribute('autocomplete') || '')
-        || (['text', 'tel', 'number'].includes(e.type) && /pass ?(word|code|phrase)|\botp\b|\bone[-_ ]?time[-_ ]?(pass|code|pin)|(verification|security|login|sign[-_ ]?in|auth\w*|2fa|mfa)[-_ ]?code|card[-_ ]?number|\bcv[cv]\b/i.test(words));
-    })).catch(err => { if (f.isDetached()) return false; throw err; }) || owner_field;
-  }
+  const fields = f => f.locator('input').evaluateAll(all => all.some(e => {
+    if (!e.getClientRects().length) return false;
+    const by = (e.getAttribute('aria-labelledby') || '').split(' ').map(i => i && document.getElementById(i)?.innerText);
+    const words = [e.name, e.id, e.placeholder, e.getAttribute('aria-label'), ...by, ...[...(e.labels || [])].map(l => l.innerText)]
+      .join(' ').replace(/([a-z])([A-Z])/g, '$1 $2');
+    return e.type === 'password' || /password|one-time-code|\bcc-/.test(e.getAttribute('autocomplete') || '')
+      || (['text', 'tel', 'number'].includes(e.type) && (/pass ?(word|code|phrase)|(^|[^a-z])(t?otp|pin|cvv|cvc)([^a-z]|$)/i.test(words)
+        || /(verif\w*|confirm\w*|security|log[-_ ]?in|sign[-_ ]?in|auth\w*|2fa|mfa|digit|sms|one[-_ ]?time)[-_ ]?(code|pin)/i.test(words)
+        || /(credit|debit|payment|bank)[-_ ]?card|card[-_ ]?(number|num|no)\b/i.test(words)));
+  })).catch(err => { if (f.isDetached()) return false; throw err; });
+  // A frame that never loads (lazy, or its server is silent) would block for good: it shows no field, so give it a second.
+  const owner_field = (await Promise.all(page.frames().map(f => f === page.mainFrame() ? fields(f)
+    : Promise.race([fields(f), page.waitForTimeout(1000).then(() => false)])))).some(Boolean);
   const open = 'dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]';
   const dialogs = await page.locator(open).evaluateAll((all, open) => all.filter(e => !e.parentElement?.closest(open)
     && !e.closest('[aria-hidden=true], [inert]') && e.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})).length, open);
@@ -248,9 +252,10 @@ class PlaywrightCli:
           });
           for (const key of Object.keys(want)) if (now[key] !== want[key]) return 'refused: page changed: ' + key;
           if (got.role !== role || got.name !== name) return 'refused: control changed';
-          if (action === 'click') await el.click({timeout: 1000});
-          else if (action === 'fill') await el.fill(value, {timeout: 1000});
-          else await el.press(value, {timeout: 1000});
+          // The limit also covers the navigation a click or key press starts.
+          if (action === 'click') await el.click({timeout: 8000});
+          else if (action === 'fill') await el.fill(value, {timeout: 8000});
+          else await el.press(value, {timeout: 8000});
           return action + 'ed';
         }""" % (json.dumps([action, value, ctl['k'], ctl['role'], ctl['name'],
                             {'window_name': self.tab, **{key: fp[key] for key in GUARDED}}]),
@@ -284,7 +289,7 @@ class Run:
                 sig = rec['page']['sig']
             elif rec['event'] in ('act', 'act-failed') and rec.get('state'):
                 self.last = (rec['state'], sig)
-            elif rec['event'] == 'decision':
+            elif rec['event'] == 'decision' and rec['decision']['action'] == 'owner':
                 self.last = None
 
     def records(self, name):
@@ -303,7 +308,14 @@ class Run:
 
     def fingerprint(self, allow_unnamed=False):
         texts = {s['id']: s['match']['text'] for s in self.states if s.get('match', {}).get('text')}
-        fp = self.backend.fingerprint(texts, self.flow.get('capture_headings', True))
+        for left in (3, 2, 1, 0):
+            try:
+                fp = self.backend.fingerprint(texts, self.flow.get('capture_headings', True))
+                break
+            except FlowError as e:
+                if not left or 'navigat' not in str(e):  # "Execution context was destroyed ... because of a navigation"
+                    raise
+                time.sleep(1)
         name = fp.get('window_name')
         if name == self.backend.tab:
             return fp
@@ -426,7 +438,8 @@ class Run:
                 code = self.apply(pending, fp)
                 if code is not None:
                     return code
-                self.last = None
+                if pending['action'] == 'owner':
+                    self.last = None  # the owner may have cleared what stopped the state
                 continue
             matches = self.matching(fp)
             fits, secret = [s for s in matches if dialog_fits(s, fp)], self.is_secret(matches)

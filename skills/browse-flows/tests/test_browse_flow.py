@@ -349,6 +349,25 @@ class OwnerPages(unittest.TestCase):
         self.assertEqual(run(fake, d, run=str(d))[0], bf.YIELDED)
         self.assertEqual(len(clicks(fake)), 1)
 
+    def test_an_agent_click_that_changes_nothing_does_not_restart_the_state(self):
+        fake = Fake([page('/request', REQUEST)], {})
+        _, d = run(fake)
+        bf.main(['decide', str(d), '--click', '1'])
+        self.assertEqual(run(fake, d, run=str(d))[0], bf.YIELDED)
+        self.assertEqual(run(fake, d, run=str(d))[0], bf.YIELDED)
+        self.assertEqual(len(clicks(fake)), 2)
+
+    def test_a_page_still_navigating_is_read_again(self):
+        fake, errors = Fake([DONE], {}), ['run-code failed: Error: Execution context was destroyed, most likely because of a navigation']
+        real = fake.fingerprint
+
+        def flaky(texts, heads):
+            if errors:
+                raise bf.FlowError(errors.pop())
+            return real(texts, heads)
+        fake.fingerprint = flaky
+        self.assertEqual(run(fake)[0], 0)
+
     def test_learn_cannot_open_a_sign_in_page_or_shadow_a_state(self):
         for state in ({'id': 'login', 'kind': 'secret'}, {'id': 'consent', 'kind': 'done'}):
             with self.assertRaises(bf.FlowError):
