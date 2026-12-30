@@ -42,7 +42,6 @@ const roleOf = e => {
   if (t === 'A') return 'link';
   if (t === 'SELECT') return 'combobox';
   if (t === 'TEXTAREA') return 'textbox';
-  if (t === 'INPUT' && /password|one-time-code/.test(e.autocomplete)) return 'password';
   if (t === 'INPUT') return ({checkbox: 'checkbox', radio: 'radio', submit: 'button', button: 'button',
     password: 'password', search: 'searchbox'})[e.type] || 'textbox';
   return 'generic';
@@ -56,6 +55,26 @@ const nameOf = (e, role) => {
   return n.trim().replace(/\s+/g, ' ').slice(0, 80);
 };
 """
+# What an act must not have seen change: where the tab is, how many dialogs are open, and whether any frame shows a
+# field that is the owner's to fill (a password, a login code, a card).
+GUARD_JS = r"""
+const guard = async page => {
+  let owner_field = false;
+  for (const f of page.frames()) {
+    owner_field = await f.locator('input').evaluateAll(all => all.some(e => {
+      if (!e.getClientRects().length) return false;
+      const words = [e.name, e.id, e.placeholder, e.getAttribute('aria-label'), ...[...(e.labels || [])].map(l => l.innerText)].join(' ');
+      return e.type === 'password' || /password|one-time-code|\bcc-/.test(e.getAttribute('autocomplete') || '')
+        || (['text', 'tel', 'number'].includes(e.type) && /pass ?(word|code|phrase)|\botp\b|\bone[-_ ]?time[-_ ]?(pass|code|pin)|(verification|security|login|sign[-_ ]?in|auth\w*|2fa|mfa)[-_ ]?code|card[-_ ]?number|\bcv[cv]\b/i.test(words));
+    })).catch(err => { if (f.isDetached()) return false; throw err; }) || owner_field;
+  }
+  const open = 'dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]';
+  const dialogs = await page.locator(open).evaluateAll((all, open) => all.filter(e => !e.parentElement?.closest(open)
+    && !e.closest('[aria-hidden=true], [inert]') && e.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})).length, open);
+  return {...await page.evaluate(() => ({host: location.host, path: location.pathname, window_name: window.name})), dialogs, owner_field};
+};
+"""
+GUARDED = ('host', 'path', 'dialogs', 'owner_field')
 
 
 class FlowError(Exception):
@@ -86,9 +105,20 @@ def check_state(s):
         verb = next(iter(a))
         if verb not in ('click', 'fill', 'press', 'wait'):
             raise FlowError(f"state {s['id']}: unknown action {verb}")
+        if verb != 'wait' and 'role' not in a[verb] or verb == 'press' and 'key' not in a[verb]:
+            raise FlowError(f"state {s['id']}: {verb} names a control by role" + (', and a key' if verb == 'press' else ''))
         if verb in ('click', 'press') and i != len(acts) - 1:
             # A click or key press can change the page; later actions would address a stale control list.
             raise FlowError(f"state {s['id']}: {verb} must be the last action in do")
+
+
+def check_learned(state, ids=()):
+    check_state(state)
+    if state['kind'] == 'secret':
+        # It would lift the guard on password fields, so it takes a reviewed flow file.
+        raise FlowError(f"state {state['id']}: a secret state comes from the flow file, never from --learn")
+    if state['id'] in ids:
+        raise FlowError(f"state id repeated: {state['id']}")
 
 
 def load_flow(path):
@@ -134,9 +164,14 @@ def state_matches(state, fp, flow):
     return all(any(control_matches(spec, c) for c in fp['controls']) for spec in m.get('controls', []))
 
 
+def dialog_fits(state, fp):
+    """An open dialog belongs only to a state with match.dialog = true; an owner state holds with or without one."""
+    return state['kind'] in OWNER or fp['dialogs'] == (1 if state.get('match', {}).get('dialog') else 0)
+
+
 def signature(fp):
     # Order-sensitive: decisions address controls by index, so a reordered page must invalidate them.
-    body = json.dumps([fp['host'], fp['path'], [(c['role'], c['name']) for c in fp['controls']]])
+    body = json.dumps([[fp[key] for key in GUARDED], [(c['role'], c['name']) for c in fp['controls']]])
     return hashlib.sha256(body.encode()).hexdigest()[:16]
 
 
@@ -177,16 +212,20 @@ class PlaywrightCli:
     def fingerprint(self, texts, capture_headings):
         return self.run("""async page => {
           try { await page.waitForLoadState('domcontentloaded', {timeout: 5000}); } catch (e) {}
-          return await page.locator(%s).evaluateAll((all, [texts, heads]) => {%s
-            const controls = all.map((e, k) => ({k, e})).filter(x => vis(x.e)).slice(0, 120)
+          %s
+          const page_part = await page.locator(%s).evaluateAll((all, [texts, heads]) => {%s
+            const controls = all.map((e, k) => ({k, e})).filter(x => vis(x.e))
               .map(x => { const role = roleOf(x.e); return {k: x.k, role, name: nameOf(x.e, role)}; });
             const body = (document.body && document.body.innerText || '').toLowerCase();
             const text_hits = {};
             for (const [id, subs] of Object.entries(texts)) text_hits[id] = subs.every(s => body.includes(s.toLowerCase()));
-            return {host: location.host, path: location.pathname, window_name: window.name, controls, text_hits,
+            let text = 2166136261;  // a 32-bit hash, so a decision can tell that the words changed
+            for (let i = 0; i < body.length; i++) text = Math.imul(text ^ body.charCodeAt(i), 16777619) >>> 0;
+            return {controls, text_hits, text,
               headings: heads ? [...document.querySelectorAll('h1,h2')].map(h => h.innerText.trim().slice(0, 80)).filter(Boolean).slice(0, 4) : []};
           }, %s);
-        }""" % (json.dumps(UNION), DESCRIBE_JS, json.dumps([texts, capture_headings])))
+          return {...page_part, ...await guard(page)};
+        }""" % (GUARD_JS, json.dumps(UNION), DESCRIBE_JS, json.dumps([texts, capture_headings])))
 
     def stamp(self):
         return self.run('async page => page.evaluate(n => { window.name = n; return n }, %s)' % json.dumps(self.tab))
@@ -194,27 +233,28 @@ class PlaywrightCli:
     def goto(self, url):
         return self.run('async page => { await page.goto(%s); return page.url().split("?")[0] }' % json.dumps(url))
 
-    def act(self, action, k=None, value=None, expect=None):
-        """Act on the k-th control, but only if it is still the expected (role, name) in the expected tab: the
-        find and the act are separate run-code calls, and a page that re-rendered in between is refused."""
-        if action == 'press':
-            out = self.run('async page => { if (await page.evaluate(() => window.name) !== %s) return "refused: tab renamed";'
-                           ' await page.keyboard.press(%s); return "pressed" }' % (json.dumps(self.tab), json.dumps(value)))
-            if str(out).startswith('refused'):
-                raise ActionRefused(out)
-            return out
-        loc = 'page.locator(%s).nth(%d)' % (json.dumps(UNION), k)
-        verb = 'click({timeout: 8000})' if action == 'click' else 'fill(%s, {timeout: 8000})' % json.dumps(value)
+    def act(self, action, ctl, value, fp):
+        """Act on one control, but only if it is still the expected control on the page fp describes: reading and
+        acting are separate run-code calls, and a page that changed in between is refused. The element is held by
+        handle, and a click first waits until it is clickable, so nothing is looked up again after the check."""
         out = self.run("""async page => {
-          const [tab, role, name] = %s;
-          const got = await %s.evaluate((e, tab) => {%s
-            const role = roleOf(e); return {role, name: nameOf(e, role), tab: window.name};
-          }, tab);
-          if (got.tab !== tab) return 'refused: tab renamed';
+          const [action, value, k, role, name, want] = %s;
+          %s
+          const el = await page.locator(%s).nth(k).elementHandle({timeout: 8000});
+          if (action === 'click') await el.click({trial: true, timeout: 8000});
+          const now = await guard(page);
+          const got = await el.evaluate(e => {%s
+            const role = roleOf(e); return {role, name: nameOf(e, role)};
+          });
+          for (const key of Object.keys(want)) if (now[key] !== want[key]) return 'refused: page changed: ' + key;
           if (got.role !== role || got.name !== name) return 'refused: control changed';
-          await %s.%s;
-          return %s;
-        }""" % (json.dumps([self.tab, expect[0], expect[1]]), loc, DESCRIBE_JS, loc, verb, json.dumps(action + 'ed')))
+          if (action === 'click') await el.click({timeout: 1000});
+          else if (action === 'fill') await el.fill(value, {timeout: 1000});
+          else await el.press(value, {timeout: 1000});
+          return action + 'ed';
+        }""" % (json.dumps([action, value, ctl['k'], ctl['role'], ctl['name'],
+                            {'window_name': self.tab, **{key: fp[key] for key in GUARDED}}]),
+                GUARD_JS, json.dumps(UNION), DESCRIBE_JS))
         if str(out).startswith('refused'):
             raise ActionRefused(out)
         return out
@@ -232,11 +272,28 @@ class Run:
                 raise FlowError(f'missing --var {name}')
             if name in self.vars and spec.get('pattern') and not re.fullmatch(spec['pattern'], self.vars[name]):
                 raise FlowError(f'--var {name} does not match its pattern')
-        learned = self.dir / 'learned.jsonl'
-        self.states = flow['state'] + ([json.loads(ln) for ln in learned.read_text().splitlines() if ln.strip()]
-                                       if learned.exists() else [])
-        trace = self.dir / 'trace.jsonl'
-        self.step = len(trace.read_text().splitlines()) if trace.exists() else 0
+        self.states = list(flow['state'])
+        for state in self.records('learned.jsonl'):
+            self.learn(state)
+        trace = self.records('trace.jsonl')
+        self.step = len(trace)
+        # The state and page this run last acted on, so that a resumed run doesn't act there again either.
+        self.last = sig = None
+        for rec in trace:
+            if rec['event'] == 'page':
+                sig = rec['page']['sig']
+            elif rec['event'] in ('act', 'act-failed') and rec.get('state'):
+                self.last = (rec['state'], sig)
+            elif rec['event'] == 'decision':
+                self.last = None
+
+    def records(self, name):
+        path = self.dir / name
+        return [json.loads(ln) for ln in path.read_text().splitlines() if ln.strip()] if path.exists() else []
+
+    def learn(self, state):
+        check_learned(state, {s['id'] for s in self.states})
+        self.states.append(state)
 
     def trace(self, **rec):
         rec = {'step': self.step, 'ts': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'flow': self.flow['name'], **rec}
@@ -273,14 +330,16 @@ class Run:
         ids = [s['id'] for s in matches if s['kind'] in OWNER]
         if ids:
             return f"owner-kind page ({', '.join(ids)})"
-        if any(c['role'] == 'password' for c in fp['controls']) and not any(s['kind'] == 'secret' for s in matches):
-            return 'sign-in page (it has a password or login code field)'
+        if fp['owner_field'] and not any(s['kind'] == 'secret' for s in matches):
+            return 'page with a password, login code or card field'
         return None
 
     def public(self, fp, secret):
-        out = {'host': fp['host'], 'path': fp['path'], 'sig': signature(fp)}
+        out = {'host': fp['host'], 'path': fp['path'], 'dialogs': fp['dialogs'], 'sig': signature(fp), 'text': fp['text']}
         out['headings'] = [] if secret else fp['headings']
-        out['controls'] = [[i, c['role'], '' if secret else c['name']] for i, c in enumerate(fp['controls'])]
+        out['controls'] = [[i, c['role'], '' if secret else c['name']] for i, c in enumerate(fp['controls'][:120])]
+        if len(fp['controls']) > 120:
+            out['more_controls'] = len(fp['controls']) - 120
         return out
 
     def yield_to_agent(self, fp, reason, state=None, secret=False):
@@ -298,7 +357,7 @@ class Run:
             return None
         d = json.loads(path.read_text())
         path.unlink()
-        if d.get('sig') != signature(fp):
+        if d.get('sig') != signature(fp) or d['action'] in ('click', 'fill') and d.get('text') != fp['text']:
             self.trace(event='decision-stale', decision=d.get('action'))
             return None
         return d
@@ -311,10 +370,9 @@ class Run:
         if d['action'] == 'owner':
             return self.wait_owner(fp, d.get('says') or 'the owner acts in the tab')
         if d['action'] == 'learn':
-            check_state(d['state'])
+            self.learn(d['state'])
             with open(self.dir / 'learned.jsonl', 'a') as f:
                 f.write(json.dumps(d['state']) + '\n')
-            self.states.append(d['state'])
             return None
         why = self.owner_only(fp, self.matching(fp))
         if why or fp['host'] not in self.flow['hosts']:
@@ -326,9 +384,11 @@ class Run:
             raise FlowError('decision names a control outside the packet')
         if d['action'] == 'fill' and d.get('var') not in self.vars:
             raise FlowError(f"decision fills unknown var {d.get('var')!r}")
+        if d['action'] == 'fill' and self.is_secret(self.matching(fp)):
+            return self.yield_to_agent(fp, 'a secret page is filled out of band, never with --fill')
         ctl = fp['controls'][d['control']]
         try:
-            result = self.backend.act(d['action'], ctl['k'], self.vars.get(d.get('var')), (ctl['role'], ctl['name']))
+            result = self.backend.act(d['action'], ctl, self.vars.get(d.get('var')), fp)
         except (ActionRefused, FlowError) as e:
             self.trace(event='act-failed', by='agent', error=str(e)[:200])
             return self.yield_to_agent(self.fingerprint(), f"{d['action']} failed: {str(e)[:120]}")
@@ -359,7 +419,6 @@ class Run:
             self.trace(event='goto', url=start.split('?')[0], result=self.backend.goto(start))
             self.backend.stamp()
             time.sleep(2)
-        last, acted = None, False
         for _ in range(args.max_steps):
             fp = self.fingerprint()
             pending = None if args.dry_run else self.decision(fp)
@@ -367,17 +426,20 @@ class Run:
                 code = self.apply(pending, fp)
                 if code is not None:
                     return code
-                acted, last = True, None
+                self.last = None
                 continue
             matches = self.matching(fp)
-            ids, secret = [s['id'] for s in matches], self.is_secret(matches)
+            fits, secret = [s for s in matches if dialog_fits(s, fp)], self.is_secret(matches)
+            ids = [s['id'] for s in fits]
             self.trace(event='page', matched=ids, page=self.public(fp, secret))
             if fp['host'] not in flow['hosts']:
                 reason, state = 'off-allowlist host', None
-            elif len(matches) != 1:
-                reason, state = ('no state matches' if not matches else 'ambiguous: ' + ', '.join(ids)), None
+            elif matches and not fits and fp['dialogs']:
+                reason, state = 'a dialog no state names', None
+            elif len(fits) != 1:
+                reason, state = ('no state matches' if not fits else 'ambiguous: ' + ', '.join(ids)), None
             else:
-                reason, state = None, matches[0]
+                reason, state = None, fits[0]
             if args.dry_run:
                 plan = None if reason else {'state': state['id'], 'kind': state['kind'], 'do': actions_of(state)}
                 print(json.dumps({'dry_run': True, 'reason': reason, 'plan': plan, 'page': self.public(fp, secret)}))
@@ -396,32 +458,34 @@ class Run:
                 continue
             if state['kind'] == 'secret':
                 return self.yield_to_agent(fp, 'secret fill', state['id'], secret=True)
-            if acted and (state['id'], signature(fp)) == last:
+            if (state['id'], signature(fp)) == self.last:
                 # Never act twice on an unchanged page: submitting a form twice is worse than a yield.
                 return self.yield_to_agent(fp, 'page unchanged after acting', state['id'], secret=secret)
-            last = (state['id'], signature(fp))
-            for a in actions_of(state):
+            self.last = (state['id'], signature(fp))
+            for i, a in enumerate(actions_of(state)):
                 verb, spec = next(iter(a.items()))
                 if verb == 'wait':
                     time.sleep(float(spec))
                     continue
                 if verb == 'fill' and spec.get('var') not in self.vars:
                     raise FlowError(f"state {state['id']} fills undeclared var {spec.get('var')!r}")
+                if i:
+                    # The step before may have moved the page: go on only where this state is still the one match.
+                    fp = self.fingerprint()
+                    matches = self.matching(fp)
+                    if [s for s in matches if dialog_fits(s, fp)] != [state] or self.owner_only(fp, matches):
+                        return self.yield_to_agent(fp, f'page changed before {verb}', state['id'], secret=secret)
                 try:
-                    if verb == 'press':
-                        result = self.backend.act('press', value=spec)
-                        self.trace(event='act', state=state['id'], action='press', key=spec, result=result)
-                        continue
                     ctl = resolve(spec, fp)
                     if ctl is None:
                         return self.yield_to_agent(fp, f'{verb} target not unique or absent', state['id'], secret=secret)
-                    result = self.backend.act(verb, ctl['k'], self.vars.get(spec.get('var')), (ctl['role'], ctl['name']))
+                    value = spec['key'] if verb == 'press' else self.vars.get(spec.get('var'))
+                    result = self.backend.act(verb, ctl, value, fp)
                     self.trace(event='act', state=state['id'], action=verb,
                                control=[ctl['role'], '' if secret else ctl['name']], result=result)
                 except (ActionRefused, FlowError) as e:
                     self.trace(event='act-failed', state=state['id'], error=str(e)[:200])
                     return self.yield_to_agent(self.fingerprint(), f'{verb} failed: {str(e)[:120]}', state['id'])
-            acted = True
             time.sleep(float(flow.get('settle', 1.5)))
         return self.yield_to_agent(fp, 'max steps reached')
 
@@ -436,7 +500,7 @@ def positive(text):
 def cmd_decide(args):
     run = Path(args.run_dir)
     packet = json.loads((run / 'yield.json').read_text())
-    d = {'sig': packet['page']['sig']}
+    d = {'sig': packet['page']['sig'], 'text': packet['page'].get('text')}
     n = len(packet['page']['controls'])
     if args.click is not None or args.fill is not None:
         idx = args.click if args.click is not None else args.fill
@@ -451,7 +515,7 @@ def cmd_decide(args):
         d.update(action='abort')
     else:
         state = json.loads(Path(args.learn).read_text())
-        check_state(state)
+        check_learned(state)
         d.update(action='learn', state=state)
     (run / 'decision.json').write_text(json.dumps(d))
     print(json.dumps({'decided': d['action'], 'run': str(run)}))

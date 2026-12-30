@@ -11,7 +11,7 @@ description: Drive a web UI from a script, not from model click-read loops. A fl
 3. act;
 4. append a trace step.
 
-It continues until a `done` state or a **yield**. States match on what the page shows, not on step order, so a rerun with `--run` resumes from wherever the page is, and an unexpected popup is just a page with no state yet.
+It continues until a `done` state or a **yield**. States match on what the page shows, not on step order, so a rerun with `--run` resumes from wherever the page is, and an unexpected page or dialog is just one with no state yet.
 
 Stdlib Python 3.11+ (`tomllib`). It drives an existing `playwright-cli` session through `run-code`.
 
@@ -33,12 +33,14 @@ The example walks three public pages of www.iana.org and changes nothing. It has
 - **`--dry-run`:** fingerprint and match only, never acting or navigating. It doubles as the read-only preflight before a live run.
 - **Traces** go to `--trace-dir` (default `~/.cache/browse-flows/<flow>-<ts>/`, 0700): `trace.jsonl`, `yield.json`, `decision.json` and `learned.jsonl`.
 
-Exit codes: **0** done, **75** yielded, **3** aborted, **4** owner timeout, **2** usage or flow error.
+Exit codes: **0** done (a `--dry-run` always ends with 0; read its `reason`), **75** yielded, **3** aborted, **4** owner timeout, **2** usage or flow error.
 
 ## Yield and resume
 
 The runner yields when:
 - no state matches, or more than one does;
+- a dialog is open that no matching state names;
+- the page changed between a state's steps, or between reading and acting;
 - the host is off the flow's allowlist;
 - an action's target isn't unique;
 - the page doesn't change after acting;
@@ -56,13 +58,13 @@ python3 -I "$BF" decide <run-dir> --learn state.json  # a new state, applied now
 python3 -I "$BF" decide <run-dir> --abort
 ```
 
-Then it reruns the same `run` command with `--run <run-dir>`. A resumed run never navigates; it picks up on the live page. A decision is bound to the page signature, including control order, so it is ignored if the page has moved on (traced as `decision-stale`).
+Then it reruns the same `run` command with `--run <run-dir>`. A resumed run never navigates; it picks up on the live page. A decision is bound to the page signature: host, path, controls in order, and for `--click` and `--fill` the page's words too. If any of them has changed, the decision is ignored (traced as `decision-stale`) and the runner yields again.
 
-The runner refuses an agent's `--click` or `--fill` on a page that matches an owner-kind state, that has a password or login code field, or that is off the host allowlist (traced as `decision-refused`), and waits for the owner instead.
+The runner refuses an agent's `--click` or `--fill` on a page that matches an owner-kind state, that shows a password, login code or card field, or that is off the host allowlist (traced as `decision-refused`), and waits for the owner instead.
 
-**You are the only guard on a page no state names.** The runner can't tell that an unknown page asks for consent, a payment, a permission or a sign-in without such a field. If it does, answer `--owner`, never `--click`, `--fill` or `--learn`.
+**You are the only guard on a page no state names.** The runner can't tell that an unknown page asks for consent, a payment, a permission or a sign-in unless it shows such a field. It finds login code and card fields by their `autocomplete`, name or label, so an unlabelled one gets past it. It lists no controls inside an iframe, and sees a popup only if the page marks it as a dialog. When a page asks for any of these, answer `--owner`, never `--click`, `--fill` or `--learn`.
 
-**A secret state** is for a value the owner gave you to store, such as an API key in a settings form, and never for a sign-in: the owner types passwords and login codes. It yields `secret fill`. Fill the field out of band with your own clipboard helper, then `decide --click <submit>` and resume. Nothing about a secret page's controls or headings is traced.
+**A secret state** is for a value the owner gave you to store, such as an API key in a settings form, and never for a sign-in: the owner types passwords and login codes. Only the flow file can add one, not `--learn`. It yields `secret fill`. Fill the field out of band with your own clipboard helper, then `decide --click <submit>` and resume. A secret page's headings and control names are never traced or put in the packet, only the roles in page order, so look at the page to see which button is the submit.
 
 **Learning:** a `--learn` state lands in `learned.jsonl`. Copy it into the flow file in a reviewed commit, so the next run doesn't yield there. Yields per run is the metric; a flow is settled after several consecutive runs with none.
 
@@ -85,17 +87,17 @@ match = { path = "^/request$", controls = [{ role = "textbox" }], text = ["repor
 do = [{ fill = { role = "textbox", var = "report_id" } }, { click = { role = "button", name = "Continue" } }]
 ```
 
-- **Controls** are addressed by `role` plus `name` (exact) or `name_re` (regex), and must resolve to exactly one visible control. Roles: `button`, `link`, `textbox`, `password`, `searchbox`, `combobox`, `checkbox`, `radio`, `menuitem`, `menuitemradio`, `option`, `tab`. A login code field that says so in its `autocomplete` counts as `password`.
-- **`text`** holds case-insensitive substrings checked inside the page. Body text never leaves the page.
-- **`do`** steps: `click`, `fill` (non-secret `var` only), `press = "Enter"`, `wait = 2`. A `click` or `press` must be the last step: it can change the page, and later steps would address stale controls.
-- **One fingerprint per act.** Each act re-checks, in the same `run-code` call, that the control is still the expected role and name and that the tab is still the named one; otherwise it yields. The runner never acts twice on an unchanged page.
+- **Controls** are addressed by `role` plus `name` (exact) or `name_re` (regex), and must resolve to exactly one visible control. Roles: `button`, `link`, `textbox`, `password`, `searchbox`, `combobox`, `checkbox`, `radio`, `menuitem`, `menuitemradio`, `option`, `tab`.- **`text`** holds case-insensitive substrings checked inside the page. Body text never leaves the page, only a short hash of it.
+- **`dialog = true`** in a `match` means that one dialog is open. Without it, the state doesn't act while a dialog is open.
+- **`do`** steps: `click`, `fill` (non-secret `var` only), `press = { role = "textbox", key = "Enter" }`, `wait = 2`. A `click` or `press` must be the last step: it can change the page, and later steps would address stale controls.
+- **A fresh look before every act.** Before each later step, the page must still match this one state. Each act then re-checks, in the same `run-code` call, the tab, host, path, open dialogs, owner's fields and the control's role and name; otherwise it yields. A state never acts twice on an unchanged page, in one run or across `--run`.
 - **Browser permission prompts** (notifications, clipboard) are browser UI outside the page, so no fingerprint sees them. Grant or deny them once by hand per site; per-flow permissions are a later slice.
 
 ## Policy, enforced by the runner
 
 - **Auto-acting kinds:** only `nav` (moves a form forward) and `dismiss` (banners and tours). Each flow names its own controls.
 - **Owner kinds:** `consent`, `payment`, `permission` and `owner` states never act. The runner prints `OWNER: <owner_says>` and waits for the page to change, up to `--owner-timeout`. A flow file that gives one of these a `do` is refused.
-- **Sign-in pages:** a page with a `password` control is the owner's too, whatever state it matches, unless that is a `secret` state.
+- **Sign-in and card fields:** a page that shows a password, login code or card field, in any frame, is the owner's too, whatever state it matches, unless that is a `secret` state.
 - **Secrets never enter page code.** `secret = true` vars are refused, because `playwright-cli` echoes the code it runs. A `secret` state yields, so the agent fills it with its own clipboard helper. A state marked `secret = true` traces roles without names.
 - **No snapshots and no downloads.** `run-code` writes neither. Raw `playwright-cli` output stays in memory, and only a first error line reaches stderr.
 - **Tab name:** a cross-site sign-in by the owner clears `window.name`. Off the allowlist an unnamed tab is read but never acted on; only an owner wait stamps it again once it's back on an allowlisted host. An unnamed tab at home outside an owner wait, or any other name, is refused: name the tab again.

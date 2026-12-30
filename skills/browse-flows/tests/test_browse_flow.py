@@ -17,9 +17,10 @@ EXAMPLE = HERE.parent / 'flows' / 'iana-reserved-domains.toml'
 REPORT = 'AB-1234'
 
 
-def page(path, controls, host='reports.example', text=None):
+def page(path, controls, host='reports.example', text=None, dialogs=0):
     return {'host': host, 'path': path, 'controls': [{'k': i, 'role': r, 'name': n} for i, (r, n) in enumerate(controls)],
-            'text': (text or '').lower(), 'headings': ['Heading']}
+            'text': (text or '').lower(), 'headings': ['Heading'], 'dialogs': dialogs,
+            'owner_field': any(r == 'password' for r, _ in controls)}
 
 
 class Fake:
@@ -43,13 +44,14 @@ class Fake:
         name = self.window_name(self) if self.window_name else self.name
         return {**p, 'window_name': name, 'text_hits': hits}
 
-    def act(self, action, k=None, value=None, expect=None):
-        if action != 'press':
-            ctl = self.pages[self.i]['controls'][k]
-            if (ctl['role'], ctl['name']) != tuple(expect):
-                raise bf.ActionRefused('refused: control changed')
-            if (self.i, action, k) in self.fail:
-                raise bf.ActionRefused('refused: overlay intercepts')
+    def act(self, action, ctl, value, fp):
+        now, k = self.fingerprint({}, False), ctl['k']
+        if any(now[key] != fp[key] for key in bf.GUARDED):
+            raise bf.ActionRefused('refused: page changed')
+        if (now['controls'][k]['role'], now['controls'][k]['name']) != (ctl['role'], ctl['name']):
+            raise bf.ActionRefused('refused: control changed')
+        if (self.i, action, k) in self.fail:
+            raise bf.ActionRefused('refused: overlay intercepts')
         self.log.append((action, k, value))
         nxt = self.transitions.get((self.i, action, k))
         if nxt is not None:
@@ -182,10 +184,10 @@ class Flow(unittest.TestCase):
         fake = Fake([page('/request', [('textbox', 'Report'), ('button', 'Continue')])], {})
         real_act = fake.act
 
-        def swap_then_act(action, k=None, value=None, expect=None):
+        def swap_then_act(action, ctl, value, fp):
             if action == 'click':
                 fake.pages[0] = page('/request', [('textbox', 'Report'), ('button', 'Upgrade')])
-            return real_act(action, k, value, expect)
+            return real_act(action, ctl, value, fp)
         fake.act = swap_then_act
         code, _ = run(fake)
         self.assertEqual(code, bf.YIELDED)
@@ -231,10 +233,10 @@ class Flow(unittest.TestCase):
         fake = Fake([page('/request', [('textbox', 'Report'), ('button', 'Continue')])], {})
         real_act = fake.act
 
-        def timeout(action, k=None, value=None, expect=None):
+        def timeout(action, ctl, value, fp):
             if action == 'click':
                 raise bf.FlowError('run-code failed: TimeoutError: locator.click: Timeout 8000ms exceeded')
-            return real_act(action, k, value, expect)
+            return real_act(action, ctl, value, fp)
         fake.act = timeout
         code, d = run(fake)
         self.assertEqual(code, bf.YIELDED)
@@ -295,15 +297,74 @@ class Example(unittest.TestCase):
         self.assertTrue(all(next(iter(a.values()))['role'] == 'link' for s in flow['state'] for a in bf.actions_of(s)))
 
 
-class SignIn(unittest.TestCase):
+def flow_of(states):
+    f = Path(tempfile.mkdtemp()) / 'f.toml'
+    f.write_text('name="s"\nhosts=["reports.example"]\n' + states)
+    return f
+
+
+GO = '[[state]]\nid="go"\nkind="nav"\nmatch={path="^/request$"}\ndo=%s\n'
+FILL = '{fill={role="textbox",var="report_id"}}'
+CLICK = '{click={role="button",name="Continue"}}'
+REQUEST = [('textbox', 'Report'), ('button', 'Continue')]
+
+
+class OwnerPages(unittest.TestCase):
     PAGE = [('textbox', 'Report'), ('password', 'Password'), ('button', 'Continue')]
 
+    def reason(self, d):
+        return json.loads((d / 'yield.json').read_text())['reason']
+
+    def test_page_that_moves_between_steps_is_not_acted_on(self):
+        for last in (CLICK, '{press={role="textbox",key="Enter"}}'):
+            fake = Fake([page('/request', REQUEST), page('/request/consent', REQUEST)], {(0, 'fill', 0): 1})
+            code, d = run(fake, flow=flow_of(GO % f'[{FILL},{last}]'))
+            self.assertEqual((code, len(fake.log)), (bf.YIELDED, 1))
+            self.assertTrue(self.reason(d).startswith('page changed before'))
+
+    def test_a_dialog_stops_a_state_that_does_not_name_it(self):
+        fake = Fake([page('/request', REQUEST + [('button', 'Allow access')], dialogs=1)], {})
+        code, d = run(fake, flow=flow_of(GO % CLICK))
+        self.assertEqual((code, self.reason(d), fake.log), (bf.YIELDED, 'a dialog no state names', []))
+
+    def test_a_dismiss_state_can_name_its_dialog(self):
+        tour = '[[state]]\nid="tour"\nkind="dismiss"\nmatch={path="^/request$",dialog=true,text=["take a tour"]}\n' \
+               'do={click={role="button",name="Skip"}}\n[[state]]\nid="end"\nkind="done"\nmatch={path="^/end$"}\n'
+        fake = Fake([page('/request', REQUEST + [('button', 'Skip')], text='Take a tour', dialogs=1),
+                     page('/request', REQUEST), page('/end', [])], {(0, 'click', 2): 1, (1, 'click', 1): 2})
+        self.assertEqual(run(fake, flow=flow_of(GO % CLICK + tour))[0], 0)
+
+    def test_a_decision_is_stale_once_the_words_change(self):
+        tour, pay = (page('/next', [('button', 'Continue')], text=t) for t in ('a tour', 'you agree to pay 99'))
+        fake = Fake([tour, pay], {})
+        _, d = run(fake)
+        bf.main(['decide', str(d), '--click', '0'])
+        fake.i = 1
+        run(fake, d, run=str(d))
+        self.assertFalse(clicks(fake))
+
+    def test_a_plain_rerun_does_not_act_twice(self):
+        fake = Fake([page('/request', REQUEST)], {})
+        _, d = run(fake)
+        self.assertEqual(run(fake, d, run=str(d))[0], bf.YIELDED)
+        self.assertEqual(len(clicks(fake)), 1)
+
+    def test_learn_cannot_open_a_sign_in_page_or_shadow_a_state(self):
+        for state in ({'id': 'login', 'kind': 'secret'}, {'id': 'consent', 'kind': 'done'}):
+            with self.assertRaises(bf.FlowError):
+                bf.check_learned(state, {'consent'})
+
+    def test_agent_fill_refused_on_a_secret_page(self):
+        flow = flow_of('[[state]]\nid="key"\nkind="secret"\nmatch={path="^/key$"}\n')
+        fake = Fake([page('/key', self.PAGE)], {})
+        _, d = run(fake, flow=flow)
+        bf.main(['decide', str(d), '--fill', '1', '--var', 'report_id'])
+        self.assertEqual(run(fake, d, flow=flow, run=str(d))[0], bf.YIELDED)
+        self.assertEqual(fake.log, [])
+
     def test_nav_state_never_acts_on_a_sign_in_page(self):
-        flow = Path(tempfile.mkdtemp()) / 'f.toml'
-        flow.write_text('name="s"\nhosts=["reports.example"]\n[[state]]\nid="go"\nkind="nav"\nmatch={path="^/request"}\n'
-                        'do={click={role="button",name="Continue"}}\n')
         fake = Fake([page('/request', self.PAGE)], {})
-        self.assertEqual(run(fake, flow=flow, var=[])[0], bf.OWNER_TIMEOUT)
+        self.assertEqual(run(fake, flow=flow_of(GO % CLICK))[0], bf.OWNER_TIMEOUT)
         self.assertFalse(clicks(fake))
 
     def test_agent_click_refused_on_an_unknown_sign_in_page(self):
@@ -331,6 +392,10 @@ class Schema(unittest.TestCase):
         with self.assertRaises(bf.FlowError):
             bf.load_flow(self.write('name="x"\nhosts=["a"]\n[[state]]\nid="n"\nkind="nav"\n'
                                     'do=[{click={role="button",name="A"}},{click={role="button",name="B"}}]\n'))
+
+    def test_press_names_its_control(self):
+        with self.assertRaises(bf.FlowError):
+            bf.load_flow(self.write('name="x"\nhosts=["a"]\n[[state]]\nid="n"\nkind="nav"\ndo={press={key="Enter"}}\n'))
 
     def test_secret_vars_refused(self):
         with self.assertRaises(bf.FlowError):
