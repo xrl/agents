@@ -42,6 +42,7 @@ const roleOf = e => {
   if (t === 'A') return 'link';
   if (t === 'SELECT') return 'combobox';
   if (t === 'TEXTAREA') return 'textbox';
+  if (t === 'INPUT' && /password|one-time-code/.test(e.autocomplete)) return 'password';
   if (t === 'INPUT') return ({checkbox: 'checkbox', radio: 'radio', submit: 'button', button: 'button',
     password: 'password', search: 'searchbox'})[e.type] || 'textbox';
   return 'generic';
@@ -266,6 +267,16 @@ class Run:
     def is_secret(matches):
         return any(s.get('secret') or s['kind'] == 'secret' for s in matches)
 
+    @staticmethod
+    def owner_only(fp, matches):
+        """Why only the owner may act on this page, or None. A sign-in page counts even when no state names it."""
+        ids = [s['id'] for s in matches if s['kind'] in OWNER]
+        if ids:
+            return f"owner-kind page ({', '.join(ids)})"
+        if any(c['role'] == 'password' for c in fp['controls']) and not any(s['kind'] == 'secret' for s in matches):
+            return 'sign-in page (it has a password or login code field)'
+        return None
+
     def public(self, fp, secret):
         out = {'host': fp['host'], 'path': fp['path'], 'sig': signature(fp)}
         out['headings'] = [] if secret else fp['headings']
@@ -305,10 +316,10 @@ class Run:
                 f.write(json.dumps(d['state']) + '\n')
             self.states.append(d['state'])
             return None
-        owner = [s['id'] for s in self.matching(fp) if s['kind'] in OWNER]
-        if owner or fp['host'] not in self.flow['hosts']:
-            # An agent never clicks or fills an owner-kind page or a page off the allowlist; that is the human's.
-            why = f"owner-kind page ({', '.join(owner)})" if owner else f"off-allowlist host {fp['host']}"
+        why = self.owner_only(fp, self.matching(fp))
+        if why or fp['host'] not in self.flow['hosts']:
+            # An agent never clicks or fills an owner's page or a page off the allowlist; that is the human's.
+            why = why or f"off-allowlist host {fp['host']}"
             self.trace(event='decision-refused', reason=why)
             return self.wait_owner(fp, f'{why}: the owner acts in the tab')
         if not 0 <= d['control'] < len(fp['controls']):
@@ -377,15 +388,16 @@ class Run:
                 self.trace(event='done', state=state['id'])
                 print(json.dumps({'done': state['id'], 'trace': str(self.dir / 'trace.jsonl')}))
                 return 0
-            if state['kind'] in OWNER:
-                code = self.wait_owner(fp, state.get('owner_says', f"{state['kind']} page: the owner decides"))
+            why = self.owner_only(fp, matches)
+            if why:
+                code = self.wait_owner(fp, state.get('owner_says', f'{why}: the owner acts in the tab'))
                 if code is not None:
                     return code
                 continue
             if state['kind'] == 'secret':
                 return self.yield_to_agent(fp, 'secret fill', state['id'], secret=True)
             if acted and (state['id'], signature(fp)) == last:
-                # Never act twice on an unchanged page: a second submit of a one-time code is worse than a yield.
+                # Never act twice on an unchanged page: submitting a form twice is worse than a yield.
                 return self.yield_to_agent(fp, 'page unchanged after acting', state['id'], secret=secret)
             last = (state['id'], signature(fp))
             for a in actions_of(state):

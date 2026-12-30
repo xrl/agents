@@ -12,11 +12,12 @@ spec = importlib.util.spec_from_file_location('browse_flow', HERE.parent / 'scri
 bf = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bf)
 bf.time.sleep = lambda s: None
-DEVICE = HERE.parent / 'flows' / 'openai-codex-device.toml'
-CODE = 'ABCD-EFGHI'
+FORM = HERE / 'form.toml'
+EXAMPLE = HERE.parent / 'flows' / 'iana-reserved-domains.toml'
+REPORT = 'AB-1234'
 
 
-def page(path, controls, host='auth.openai.com', text=None):
+def page(path, controls, host='reports.example', text=None):
     return {'host': host, 'path': path, 'controls': [{'k': i, 'role': r, 'name': n} for i, (r, n) in enumerate(controls)],
             'text': (text or '').lower(), 'headings': ['Heading']}
 
@@ -66,33 +67,33 @@ class Fake:
 
 
 def args(**kw):
-    base = dict(var=[f'user_code={CODE}'], dry_run=False, owner_timeout=1, max_steps=12, no_goto=True, run=None)
+    base = dict(var=[f'report_id={REPORT}'], dry_run=False, owner_timeout=1, max_steps=12, no_goto=True, run=None)
     base.update(kw)
     return argparse.Namespace(**base)
 
 
-def run(fake, d=None, **kw):
+def run(fake, d=None, flow=FORM, **kw):
     d = d or tempfile.mkdtemp()
-    return bf.Run(bf.load_flow(DEVICE), fake, d, args(**kw)).go(), Path(d)
+    return bf.Run(bf.load_flow(flow), fake, d, args(**kw)).go(), Path(d)
 
 
 def clicks(fake):
     return [x for x in fake.log if x[0] == 'click']
 
 
-CONSENT = page('/sign-in-with-chatgpt/codex/consent', [('button', 'Continue')])
-DONE = page('/deviceauth/callback', [], text='Signed in to Codex')
+CONSENT = page('/request/consent', [('button', 'Continue')])
+DONE = page('/request/done', [], text='Report requested')
 
 
 class Flow(unittest.TestCase):
     def test_happy_path_with_owner_consent(self):
-        pages = [page('/choose-an-account', [('button', 'Select account Pat x@example.com'), ('button', 'Remove account: x@example.com')]),
-                 page('/codex/device', [('textbox', 'Code'), ('button', 'Continue')]), CONSENT, DONE]
+        pages = [page('/teams', [('button', 'Select team Blue'), ('button', 'Remove team Blue')]),
+                 page('/request', [('textbox', 'Report'), ('button', 'Continue')]), CONSENT, DONE]
         fake = Fake(pages, {(0, 'click', 0): 1, (1, 'click', 1): 2}, owner_moves={2: 3})
         code, d = run(fake, no_goto=False)
         self.assertEqual(code, 0)
         self.assertEqual(fake.log[0][0], 'goto')  # a fresh run always starts at the flow's start URL
-        self.assertIn(('fill', 0, CODE), fake.log)
+        self.assertIn(('fill', 0, REPORT), fake.log)
         self.assertEqual(clicks(fake), [('click', 0, None), ('click', 1, None)])  # never the consent
         events = [json.loads(ln)['event'] for ln in (d / 'trace.jsonl').read_text().splitlines()]
         self.assertIn('owner-wait', events)
@@ -105,7 +106,7 @@ class Flow(unittest.TestCase):
         self.assertFalse(clicks(fake))
 
     def test_unknown_page_yields_then_resumes_on_decision(self):
-        fake = Fake([page('/codex/device/upsell', [('button', 'Not now'), ('button', 'Upgrade')]), DONE], {(0, 'click', 0): 1})
+        fake = Fake([page('/request/upsell', [('button', 'Not now'), ('button', 'Upgrade')]), DONE], {(0, 'click', 0): 1})
         code, d = run(fake)
         self.assertEqual(code, bf.YIELDED)
         packet = json.loads((d / 'yield.json').read_text())
@@ -116,7 +117,7 @@ class Flow(unittest.TestCase):
         self.assertEqual(clicks(fake), [('click', 0, None)])
 
     def test_stale_decision_is_ignored(self):
-        fake = Fake([page('/codex/device/upsell', [('button', 'Not now')]), page('/elsewhere', [('button', 'Other')])], {})
+        fake = Fake([page('/request/upsell', [('button', 'Not now')]), page('/elsewhere', [('button', 'Other')])], {})
         _, d = run(fake)
         bf.main(['decide', str(d), '--click', '0'])
         fake.i = 1
@@ -125,8 +126,8 @@ class Flow(unittest.TestCase):
         self.assertIn('decision-stale', (d / 'trace.jsonl').read_text())
 
     def test_reordered_page_makes_a_decision_stale(self):
-        a = page('/codex/device/upsell', [('button', 'Not now'), ('button', 'Upgrade')])
-        b = page('/codex/device/upsell', [('button', 'Upgrade'), ('button', 'Not now')])
+        a = page('/request/upsell', [('button', 'Not now'), ('button', 'Upgrade')])
+        b = page('/request/upsell', [('button', 'Upgrade'), ('button', 'Not now')])
         fake = Fake([a, b], {})
         _, d = run(fake)
         bf.main(['decide', str(d), '--click', '0'])
@@ -135,10 +136,10 @@ class Flow(unittest.TestCase):
         self.assertFalse(clicks(fake))
 
     def test_learn_adds_a_state_for_this_run(self):
-        fake = Fake([page('/codex/device/upsell', [('button', 'Not now')]), DONE], {(0, 'click', 0): 1})
+        fake = Fake([page('/request/upsell', [('button', 'Not now')]), DONE], {(0, 'click', 0): 1})
         _, d = run(fake)
         learn = d / 'state.json'
-        learn.write_text(json.dumps({'id': 'upsell', 'kind': 'dismiss', 'match': {'path': '^/codex/device/upsell'},
+        learn.write_text(json.dumps({'id': 'upsell', 'kind': 'dismiss', 'match': {'path': '^/request/upsell'},
                                      'do': {'click': {'role': 'button', 'name': 'Not now'}}}))
         bf.main(['decide', str(d), '--learn', str(learn)])
         self.assertEqual(run(fake, d, run=str(d))[0], 0)
@@ -148,7 +149,7 @@ class Flow(unittest.TestCase):
         # A learned nav state that also matches the consent page makes it ambiguous; the agent's click is refused.
         fake = Fake([CONSENT], {})
         d = Path(tempfile.mkdtemp())
-        (d / 'learned.jsonl').write_text(json.dumps({'id': 'cont', 'kind': 'nav', 'match': {'path': '^/sign-in'},
+        (d / 'learned.jsonl').write_text(json.dumps({'id': 'cont', 'kind': 'nav', 'match': {'path': '^/request/consent'},
                                                      'do': {'click': {'role': 'button', 'name': 'Continue'}}}) + '\n')
         run(fake, d)
         self.assertEqual(json.loads((d / 'yield.json').read_text())['reason'], 'ambiguous: consent, cont')
@@ -158,7 +159,7 @@ class Flow(unittest.TestCase):
         self.assertIn('decision-refused', (d / 'trace.jsonl').read_text())
 
     def test_agent_click_refused_off_allowlist(self):
-        fake = Fake([page('/signin', [('button', 'Continue')], host='accounts.google.com')], {})
+        fake = Fake([page('/signin', [('button', 'Continue')], host='login.example')], {})
         code, d = run(fake)
         self.assertEqual((code, json.loads((d / 'yield.json').read_text())['reason']), (bf.YIELDED, 'off-allowlist host'))
         bf.main(['decide', str(d), '--click', '0'])
@@ -166,24 +167,24 @@ class Flow(unittest.TestCase):
         self.assertFalse(clicks(fake))
 
     def test_resume_does_not_navigate(self):
-        fake = Fake([page('/codex/device/upsell', [('button', 'Not now')])], {})
+        fake = Fake([page('/request/upsell', [('button', 'Not now')])], {})
         _, d = run(fake)
         run(fake, d, run=str(d), no_goto=False)
         self.assertFalse([x for x in fake.log if x[0] == 'goto'])
 
     def test_failed_action_yields_instead_of_dying(self):
-        fake = Fake([page('/codex/device', [('textbox', 'Code'), ('button', 'Continue')])], {}, fail={(0, 'click', 1)})
+        fake = Fake([page('/request', [('textbox', 'Report'), ('button', 'Continue')])], {}, fail={(0, 'click', 1)})
         code, d = run(fake)
         self.assertEqual(code, bf.YIELDED)
         self.assertTrue(json.loads((d / 'yield.json').read_text())['reason'].startswith('click failed'))
 
     def test_changed_control_is_refused_at_act_time(self):
-        fake = Fake([page('/codex/device', [('textbox', 'Code'), ('button', 'Continue')])], {})
+        fake = Fake([page('/request', [('textbox', 'Report'), ('button', 'Continue')])], {})
         real_act = fake.act
 
         def swap_then_act(action, k=None, value=None, expect=None):
             if action == 'click':
-                fake.pages[0] = page('/codex/device', [('textbox', 'Code'), ('button', 'Upgrade')])
+                fake.pages[0] = page('/request', [('textbox', 'Report'), ('button', 'Upgrade')])
             return real_act(action, k, value, expect)
         fake.act = swap_then_act
         code, _ = run(fake)
@@ -191,7 +192,7 @@ class Flow(unittest.TestCase):
         self.assertFalse(clicks(fake))
 
     def test_never_acts_twice_on_an_unchanged_page(self):
-        fake = Fake([page('/codex/device', [('textbox', 'Code'), ('button', 'Continue')])], {})
+        fake = Fake([page('/request', [('textbox', 'Report'), ('button', 'Continue')])], {})
         code, d = run(fake)
         self.assertEqual(code, bf.YIELDED)
         self.assertEqual(len(clicks(fake)), 1)
@@ -227,7 +228,7 @@ class Flow(unittest.TestCase):
             self.assertNotIn('hunter2', (d / f).read_text())
 
     def test_click_timeout_yields(self):
-        fake = Fake([page('/codex/device', [('textbox', 'Code'), ('button', 'Continue')])], {})
+        fake = Fake([page('/request', [('textbox', 'Report'), ('button', 'Continue')])], {})
         real_act = fake.act
 
         def timeout(action, k=None, value=None, expect=None):
@@ -240,13 +241,13 @@ class Flow(unittest.TestCase):
         self.assertTrue(json.loads((d / 'yield.json').read_text())['reason'].startswith('click failed'))
 
     def test_resume_refuses_an_unnamed_tab_at_home(self):
-        fake = Fake([page('/codex/device/upsell', [('button', 'Not now')])], {}, window_name=lambda f: '')
+        fake = Fake([page('/request/upsell', [('button', 'Not now')])], {}, window_name=lambda f: '')
         with self.assertRaises(bf.FlowError):
             run(fake, run='x')
 
     def test_max_steps_must_be_positive(self):
         with self.assertRaises(SystemExit):
-            bf.main(['run', str(DEVICE), '--tab', 'sitting', '--max-steps', '0'])
+            bf.main(['run', str(FORM), '--tab', 'sitting', '--max-steps', '0'])
 
     def test_fresh_run_refuses_an_unnamed_tab_off_the_allowlist(self):
         fake = Fake([page('/inbox', [('button', 'Send')], host='mail.example.com')], {}, window_name=lambda f: '')
@@ -255,12 +256,12 @@ class Flow(unittest.TestCase):
         self.assertFalse([x for x in fake.log if x[0] in ('goto', 'stamp')])
 
     def test_dry_run_never_acts(self):
-        fake = Fake([page('/codex/device', [('textbox', 'Code'), ('button', 'Continue')])], {})
+        fake = Fake([page('/request', [('textbox', 'Report'), ('button', 'Continue')])], {})
         code, _ = run(fake, dry_run=True, no_goto=False)
         self.assertEqual((code, fake.log), (0, []))
 
     def test_dry_run_leaves_a_pending_decision_alone(self):
-        fake = Fake([page('/codex/device/upsell', [('button', 'Not now')])], {})
+        fake = Fake([page('/request/upsell', [('button', 'Not now')])], {})
         _, d = run(fake)
         bf.main(['decide', str(d), '--click', '0'])
         run(fake, d, run=str(d), dry_run=True)
@@ -268,9 +269,51 @@ class Flow(unittest.TestCase):
         self.assertTrue((d / 'decision.json').exists())
 
     def test_wrong_tab_refused(self):
-        fake = Fake([page('/codex/device', [])], {}, window_name=lambda f: 'someone-else')
+        fake = Fake([page('/request', [])], {}, window_name=lambda f: 'someone-else')
         with self.assertRaises(bf.FlowError):
             run(fake)
+
+
+class Example(unittest.TestCase):
+    def test_walk_asks_its_agent_once_and_finishes(self):
+        def iana(path, *links, text=None):
+            return page(path, [('link', n) for n in links], host='www.iana.org', text=text)
+        fake = Fake([iana('/help/example-domains', 'Domains', 'IANA-managed Reserved Domains'),
+                     iana('/domains/reserved', 'Domains', 'Root Zone Management'),
+                     iana('/domains/root', 'Domains', text='Root Zone Management')], {(0, 'click', 1): 1, (1, 'click', 1): 2})
+        code, d = run(fake, flow=EXAMPLE, var=[], no_goto=False)
+        packet = json.loads((d / 'yield.json').read_text())
+        self.assertEqual((code, packet['reason'], packet['page']['path']), (bf.YIELDED, 'no state matches', '/domains/reserved'))
+        bf.main(['decide', str(d), '--click', '1'])
+        self.assertEqual(run(fake, d, flow=EXAMPLE, var=[], run=str(d))[0], 0)
+        self.assertEqual(clicks(fake), [('click', 1, None), ('click', 1, None)])
+
+    def test_example_only_reads(self):
+        flow = bf.load_flow(EXAMPLE)
+        self.assertEqual({s['kind'] for s in flow['state']}, {'nav', 'done'})
+        self.assertFalse(flow.get('vars'))
+        self.assertTrue(all(next(iter(a.values()))['role'] == 'link' for s in flow['state'] for a in bf.actions_of(s)))
+
+
+class SignIn(unittest.TestCase):
+    PAGE = [('textbox', 'Report'), ('password', 'Password'), ('button', 'Continue')]
+
+    def test_nav_state_never_acts_on_a_sign_in_page(self):
+        flow = Path(tempfile.mkdtemp()) / 'f.toml'
+        flow.write_text('name="s"\nhosts=["reports.example"]\n[[state]]\nid="go"\nkind="nav"\nmatch={path="^/request"}\n'
+                        'do={click={role="button",name="Continue"}}\n')
+        fake = Fake([page('/request', self.PAGE)], {})
+        self.assertEqual(run(fake, flow=flow, var=[])[0], bf.OWNER_TIMEOUT)
+        self.assertFalse(clicks(fake))
+
+    def test_agent_click_refused_on_an_unknown_sign_in_page(self):
+        fake = Fake([page('/sign-in', self.PAGE, host='www.iana.org')], {})
+        code, d = run(fake, flow=EXAMPLE, var=[])
+        self.assertEqual(code, bf.YIELDED)
+        bf.main(['decide', str(d), '--click', '2'])
+        self.assertEqual(run(fake, d, flow=EXAMPLE, var=[], run=str(d))[0], bf.OWNER_TIMEOUT)
+        self.assertFalse(clicks(fake))
+        self.assertIn('decision-refused', (d / 'trace.jsonl').read_text())
 
 
 class Schema(unittest.TestCase):

@@ -1,0 +1,37 @@
+# Test fixture, a made-up site: the states the example flow has no use for (fill, consent, sign-in).
+name = "report-request"
+hosts = ["reports.example"]
+start = "https://reports.example/request"
+
+[vars.report_id]
+required = true
+pattern = "^[A-Z]{2}-[0-9]{4}$"
+
+[[state]]
+id = "choose-team"
+kind = "nav"
+match = { path = "^/teams$", controls = [{ role = "button", name_re = "^Select team " }] }
+do = { click = { role = "button", name_re = "^Select team " } }
+
+[[state]]
+id = "request"
+kind = "nav"
+match = { path = "^/request$", controls = [{ role = "textbox" }] }
+do = [{ fill = { role = "textbox", var = "report_id" } }, { click = { role = "button", name = "Continue" } }]
+
+[[state]]
+id = "consent"
+kind = "consent"
+match = { path = "^/request/consent$" }
+owner_says = "read the consent page and answer it"
+
+[[state]]
+id = "sign-in"
+kind = "owner"
+match = { controls = [{ role = "password" }] }
+owner_says = "sign in in the tab"
+
+[[state]]
+id = "done"
+kind = "done"
+match = { path = "^/request/done$", text = ["report requested"] }
